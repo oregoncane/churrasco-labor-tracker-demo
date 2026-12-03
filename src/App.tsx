@@ -1,0 +1,92 @@
+import { useEffect, useState } from "react";
+import ChurrascoDemo from "./ChurrascoDemo";
+import { Breakdown, RulesPanel, ScheduleBuilder } from "./Planner";
+import { DEFAULT_SETTINGS, sanitizeSettings, type Settings } from "./lib/churrasco";
+
+const KEY = "churrasco-labor-settings-v1";
+const LINKS = [
+  ["Labor Tracker", "https://oregoncane.github.io/labor-tracker-demo/"],
+  ["Churrasco Meat Cost", "https://oregoncane.github.io/churrasco-meat-cost-demo/"],
+  ["Food Cost Tracker", "https://oregoncane.github.io/food-cost-demo/"],
+];
+
+function loadSettings(): Settings {
+  try {
+    const raw = localStorage.getItem(KEY);
+    return raw ? sanitizeSettings(JSON.parse(raw)) : DEFAULT_SETTINGS;
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [day, setDay] = useState(5); // Saturday
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(settings));
+    } catch {
+      /* private mode */
+    }
+  }, [settings]);
+  const openDay = (d: number) => {
+    setDay(d);
+    requestAnimationFrame(() => document.getElementById("live")?.scrollIntoView({ behavior: "smooth" }));
+  };
+  const link = "font-medium text-emerald-700 hover:underline dark:text-emerald-400";
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      <header className="border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="h-7 w-7" />
+            <span className="text-lg font-semibold tracking-tight">Churrasco Labor Tracker</span>
+          </div>
+          <div className="flex items-center gap-3">
+            {LINKS.map(([l, href]) => (
+              <a key={href} href={href} className={`hidden text-sm lg:inline ${link}`}>{l} demo &rarr;</a>
+            ))}
+            <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-950 dark:text-amber-300">Live demo</span>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 px-4 py-8 sm:space-y-8 sm:px-6 sm:py-12">
+        <section>
+          <h1 className="max-w-3xl text-3xl font-bold tracking-tight sm:text-5xl">Labor for a churrascaria, staffed by the gaucho ratio.</h1>
+          <p className="mt-4 max-w-2xl text-base text-zinc-600 sm:text-lg dark:text-zinc-400">
+            Real-time guests and sales versus forecast for a Brazilian steakhouse, with staffing built the way a rodizio floor runs: 2 gauchos and 2 servers for every 50 guests, a salad-table cook AM and PM, one dishwasher, more hands and a host and busser on weekends, and a manager always on the books. Leave manager and training labor out of the day view while the weekly and monthly numbers still carry them. Same sample restaurant as the{" "}
+            <a href={LINKS[1][1]} className={link}>Churrasco Meat Cost demo</a>: {"$69.95"} rodizio, about 5,300 guests a month.
+          </p>
+          <p className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-sm font-medium">
+            <a href="#rules" className={link}>Staffing rules &darr;</a>
+            <a href="#builder" className={link}>Schedule Builder &darr;</a>
+            <a href="#live" className={link}>Live shift &darr;</a>
+            <a href="#breakdown" className={link}>Weekly &amp; monthly &darr;</a>
+          </p>
+        </section>
+
+        <RulesPanel settings={settings} onChange={setSettings} />
+        <ScheduleBuilder settings={settings} onOpenDay={openDay} />
+        <div id="live" className="scroll-mt-4">
+          <ChurrascoDemo key={`${day}-${JSON.stringify(settings)}`} settings={settings} day={day} onDay={setDay} />
+        </div>
+        <Breakdown settings={settings} />
+      </main>
+
+      <footer className="border-t border-zinc-200 py-5 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+        <p>Demo with sample data. Settings stay in this browser; nothing is sent anywhere.</p>
+        <p className="mt-1">
+          Also try the{" "}
+          {LINKS.map(([l, href], i) => (
+            <span key={href}>
+              <a href={href} className={link}>{l} demo</a>
+              {i < LINKS.length - 1 ? ", " : "."}
+            </span>
+          ))}
+        </p>
+      </footer>
+    </div>
+  );
+}
