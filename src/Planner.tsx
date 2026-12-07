@@ -6,6 +6,7 @@ import { btn, btnSm, card, DataTable, field, hoursLabel, money, pct, Segmented }
 const fieldLabel = "mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400";
 const hint = "mt-1 text-sm text-zinc-600 dark:text-zinc-400";
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
+const money2 = (n: number) => "$" + n.toFixed(2);
 
 function Num({ label, value, onChange, step = 1, min = 0, max, prefix, suffix }: { label: string; value: number; onChange: (n: number) => void; step?: number; min?: number; max?: number; prefix?: string; suffix?: string }) {
   return (
@@ -132,6 +133,20 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
         </Group>
       </div>
 
+      <div className="mt-4">
+        <Group title="Prime cost & passador pace">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <Num label="Meat cost per guest" value={S.meatCostPerGuest} onChange={(n) => set("meatCostPerGuest", n)} step={0.1} prefix="$" />
+            <Num label="Prime cost target (labor + meat)" value={Math.round(S.primeTargetPct * 1000) / 10} onChange={(n) => set("primeTargetPct", n / 100)} step={0.5} suffix="%" />
+            <Num label="Healthy pace: min" value={S.paceMin} onChange={(n) => set("paceMin", Math.min(n, S.paceMax - 1))} suffix="skewers/gaucho-hr" />
+            <Num label="Healthy pace: max" value={S.paceMax} onChange={(n) => set("paceMax", Math.max(n, S.paceMin + 1))} suffix="skewers/gaucho-hr" />
+          </div>
+          <p className="mt-2 text-xs text-zinc-500">
+            Meat cost per guest comes from the <a className="font-medium text-emerald-700 hover:underline dark:text-emerald-400" href="https://oregoncane.github.io/churrasco-meat-cost-demo/">Churrasco Meat Cost demo</a> (sample default is its default mix). Prime cost per guest is all-in labor plus meat. The pace band is what the Passador pace section calls healthy.
+          </p>
+        </Group>
+      </div>
+
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Group title={`Guest forecast (${count(week)} a week, about ${count((week * 365) / 7 / 12)} a month)`}>
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
@@ -241,6 +256,9 @@ export function Breakdown({ settings: S }: { settings: C.Settings }) {
       money(r.lines.total),
       pct(r.sales ? r.lines.hourly / r.sales : 0),
       { text: pct(r.sales ? r.lines.total / r.sales : 0), tone: r.sales && r.lines.total / r.sales > S.targetPct ? ("warning" as const) : ("success" as const) },
+      r.guests ? money2(r.lines.total / r.guests) : "\u2014",
+      r.gauchoHours ? (r.guests / r.gauchoHours).toFixed(1) : "\u2014",
+      r.guests ? money2(r.lines.total / r.guests + S.meatCostPerGuest) : "\u2014",
     ];
     return strong ? cells.map((c, i) => (typeof c === "string" ? <strong key={i}>{c}</strong> : c)) : cells;
   };
@@ -259,7 +277,7 @@ export function Breakdown({ settings: S }: { settings: C.Settings }) {
         </div>
       </div>
       <p className={hint}>
-        Manager and training labor are <strong>always included here</strong>, on their own lines, even when the live shift leaves them out of the day view. From the built schedule and forecast.
+        Manager and training labor are <strong>always included here</strong>, on their own lines, even when the live shift leaves them out of the day view. From the built schedule and forecast. Labor per guest and prime cost per guest use all-in labor; guests per gaucho-hour uses paid gaucho hours (trainees excluded).
       </p>
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
@@ -277,16 +295,16 @@ export function Breakdown({ settings: S }: { settings: C.Settings }) {
       </div>
       <div className="mt-4">
         <DataTable
-          columns={[view === "week" ? "Day" : "Week", "Guests", "Sales", "Hourly", "Manager", "Training", "Total", "Hourly %", "All-in %"]}
-          align={["start", "end", "end", "end", "end", "end", "end", "end", "end"]}
-          minWidth="52rem"
+          columns={[view === "week" ? "Day" : "Week", "Guests", "Sales", "Hourly", "Manager", "Training", "Total", "Hourly %", "All-in %", "Labor / guest", "Guests / gaucho-hr", "Prime / guest"]}
+          align={["start", "end", "end", "end", "end", "end", "end", "end", "end", "end", "end", "end"]}
+          minWidth="68rem"
           rows={[...rows.map((r) => row(r)), row({ ...total, label: view === "week" ? "Week total" : `${monthName(month)}` }, true)]}
         />
       </div>
       <div className="mt-3 flex flex-wrap gap-2 text-xs text-zinc-500">
-        <span>{count(total.guests)} guests &middot; {money(total.sales)} sales &middot; {money(total.sales / Math.max(1, total.guests))} per guest</span>
+        <span>{count(total.guests)} guests &middot; {money(total.sales)} sales &middot; {money(total.sales / Math.max(1, total.guests))} per guest &middot; labor {money2(total.lines.total / Math.max(1, total.guests))} + meat {money2(S.meatCostPerGuest)} = prime {money2(total.lines.total / Math.max(1, total.guests) + S.meatCostPerGuest)} per guest</span>
         <button className={btnSm} onClick={() => navigator.clipboard?.writeText(
-          [["Period", "Guests", "Sales", "Hourly", "Manager", "Training", "Total"].join(","), ...[...rows, total].map((r) => [r.label, r.guests, r.sales.toFixed(2), r.lines.hourly.toFixed(2), r.lines.manager.toFixed(2), r.lines.training.toFixed(2), r.lines.total.toFixed(2)].join(","))].join("\n"),
+          [["Period", "Guests", "Sales", "Hourly", "Manager", "Training", "Total", "Labor per guest", "Guests per gaucho-hour", "Prime per guest"].join(","), ...[...rows, total].map((r) => [r.label, r.guests, r.sales.toFixed(2), r.lines.hourly.toFixed(2), r.lines.manager.toFixed(2), r.lines.training.toFixed(2), r.lines.total.toFixed(2), r.guests ? (r.lines.total / r.guests).toFixed(2) : "", r.gauchoHours ? (r.guests / r.gauchoHours).toFixed(2) : "", r.guests ? (r.lines.total / r.guests + S.meatCostPerGuest).toFixed(2) : ""].join(","))].join("\n"),
         )}>Copy as CSV</button>
       </div>
     </section>

@@ -89,6 +89,13 @@ export type Settings = {
   maxShiftHours: number;
   minShiftHours: number;
   otAfterHours: number;
+  /** Meat cost per guest. Sample default matches the Churrasco Meat Cost demo's default mix; type your own from that tracker. */
+  meatCostPerGuest: number;
+  /** Target prime cost (all-in labor + meat) as a fraction of sales. */
+  primeTargetPct: number;
+  /** Healthy passador pace: skewers served per gaucho per hour. Below the band the floor is light; above it gauchos are stretched. */
+  paceMin: number;
+  paceMax: number;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -125,6 +132,11 @@ export const DEFAULT_SETTINGS: Settings = {
   maxShiftHours: 8,
   minShiftHours: 4,
   otAfterHours: 8,
+  // Meat Cost demo default mix: 16 oz cooked a guest across the 16 meats is about $14.18 raw, 20% of the rodizio price.
+  meatCostPerGuest: 14.18,
+  primeTargetPct: 0.35,
+  paceMin: 10,
+  paceMax: 22,
 };
 
 const clampInt = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(Number.isFinite(n) ? n : lo)));
@@ -276,6 +288,10 @@ export function buildDaySchedule(s: Settings, day: number): Shift[] {
 
 export const isExcluded = (sh: Pick<Shift, "mgmt" | "training">) => !!(sh.mgmt || sh.training);
 
+/** Paid gaucho hours (trainees are on the training line and don't carry skewers), optionally within [from, to). */
+export const gauchoHoursOf = (shifts: (Shift & Span)[], from = 0, to = Infinity) =>
+  shifts.reduce((a, sh) => (sh.position === "gaucho" && !sh.training ? a + shiftHours(sh, from, to) : a), 0);
+
 export type LaborLines = {
   /** Everyone except management and training. */
   hourly: number;
@@ -341,6 +357,8 @@ export type DayPlan = {
   guests: number;
   sales: number;
   lines: LaborLines;
+  /** Scheduled gaucho hours (trainees excluded). */
+  gauchoHours: number;
   /** Hourly labor (excl. mgmt & training) / sales, and all-in / sales. */
   dayPct: number;
   allInPct: number;
@@ -352,10 +370,10 @@ export function dayPlan(s: Settings, day: number): DayPlan {
   const sales = g.reduce((a, x, h) => a + salesFor(s, x, h), 0);
   const shifts = buildDaySchedule(s, day);
   const lines = laborLines(shifts, s.otAfterHours);
-  return { day, guests: g.reduce((a, b) => a + b, 0), sales, lines, dayPct: sales > 0 ? lines.hourly / sales : 0, allInPct: sales > 0 ? lines.total / sales : 0, shifts };
+  return { day, guests: g.reduce((a, b) => a + b, 0), sales, lines, gauchoHours: gauchoHoursOf(shifts), dayPct: sales > 0 ? lines.hourly / sales : 0, allInPct: sales > 0 ? lines.total / sales : 0, shifts };
 }
 
-export type Rollup = { label: string; days: number; guests: number; sales: number; lines: LaborLines };
+export type Rollup = { label: string; days: number; guests: number; sales: number; lines: LaborLines; gauchoHours: number };
 
 const addLines = (a: LaborLines, b: LaborLines): LaborLines => ({
   hourly: a.hourly + b.hourly,
@@ -373,13 +391,13 @@ const zeroLines = (): LaborLines => ({ hourly: 0, manager: 0, training: 0, total
  * A week (Mon-Sun) of scheduled labor. Manager and training are ALWAYS included here, as their own
  * lines, whatever the day-view toggle says. `override` swaps in one day's actual figures.
  */
-export function weekBreakdown(s: Settings, override?: { day: number; sales: number; guests: number; lines: LaborLines }): { days: Rollup[]; total: Rollup } {
+export function weekBreakdown(s: Settings, override?: { day: number; sales: number; guests: number; lines: LaborLines; gauchoHours?: number }): { days: Rollup[]; total: Rollup } {
   const days: Rollup[] = DAYS.map((label, d) => {
-    if (override && override.day === d) return { label, days: 1, guests: override.guests, sales: override.sales, lines: override.lines };
+    if (override && override.day === d) return { label, days: 1, guests: override.guests, sales: override.sales, lines: override.lines, gauchoHours: override.gauchoHours ?? dayPlan(s, d).gauchoHours };
     const p = dayPlan(s, d);
-    return { label, days: 1, guests: p.guests, sales: p.sales, lines: p.lines };
+    return { label, days: 1, guests: p.guests, sales: p.sales, lines: p.lines, gauchoHours: p.gauchoHours };
   });
-  const total = days.reduce<Rollup>((t, r) => ({ label: "Week", days: t.days + 1, guests: t.guests + r.guests, sales: t.sales + r.sales, lines: addLines(t.lines, r.lines) }), { label: "Week", days: 0, guests: 0, sales: 0, lines: zeroLines() });
+  const total = days.reduce<Rollup>((t, r) => ({ label: "Week", days: t.days + 1, guests: t.guests + r.guests, sales: t.sales + r.sales, lines: addLines(t.lines, r.lines), gauchoHours: t.gauchoHours + r.gauchoHours }), { label: "Week", days: 0, guests: 0, sales: 0, lines: zeroLines(), gauchoHours: 0 });
   return { days, total };
 }
 
@@ -403,7 +421,7 @@ export function monthBreakdown(s: Settings, month: string): { weeks: Rollup[]; t
     const iso = `${month}-${String(day).padStart(2, "0")}`;
     const wd = weekdayOf(iso);
     if (!cur || wd === 0) {
-      cur = { label: "", days: 0, guests: 0, sales: 0, lines: zeroLines() };
+      cur = { label: "", days: 0, guests: 0, sales: 0, lines: zeroLines(), gauchoHours: 0 };
       weeks.push(cur);
     }
     const p = plans[wd];
@@ -411,11 +429,12 @@ export function monthBreakdown(s: Settings, month: string): { weeks: Rollup[]; t
     cur.guests += p.guests;
     cur.sales += p.sales;
     cur.lines = addLines(cur.lines, p.lines);
+    cur.gauchoHours += p.gauchoHours;
     cur.label = cur.label ? `${cur.label.split("–")[0]}–${day}` : `${day}`;
   }
   const mon = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1)).toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
   for (const w of weeks) w.label = `${mon} ${w.label}`;
-  const total = weeks.reduce<Rollup>((t, r) => ({ label: "Month", days: t.days + r.days, guests: t.guests + r.guests, sales: t.sales + r.sales, lines: addLines(t.lines, r.lines) }), { label: "Month", days: 0, guests: 0, sales: 0, lines: zeroLines() });
+  const total = weeks.reduce<Rollup>((t, r) => ({ label: "Month", days: t.days + r.days, guests: t.guests + r.guests, sales: t.sales + r.sales, lines: addLines(t.lines, r.lines), gauchoHours: t.gauchoHours + r.gauchoHours }), { label: "Month", days: 0, guests: 0, sales: 0, lines: zeroLines(), gauchoHours: 0 });
   return { weeks, total };
 }
 
@@ -457,5 +476,9 @@ export function sanitizeSettings(raw: unknown): Settings {
     maxShiftHours: clampInt(num(r.maxShiftHours, d.maxShiftHours), 4, 12),
     minShiftHours: clampInt(num(r.minShiftHours, d.minShiftHours), 1, 8),
     otAfterHours: clampInt(num(r.otAfterHours, d.otAfterHours), 4, 12),
+    meatCostPerGuest: num(r.meatCostPerGuest, d.meatCostPerGuest, 0, 200),
+    primeTargetPct: num(r.primeTargetPct, d.primeTargetPct, 0.05, 1),
+    paceMin: clampInt(num(r.paceMin, d.paceMin), 1, 60),
+    paceMax: clampInt(num(r.paceMax, d.paceMax), 2, 80),
   };
 }
