@@ -4,7 +4,7 @@
  * Shared verbatim by labor-tracker-demo and churrasco-labor-tracker-demo.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { buildShiftSummary, encodeSnapshot, SUMMARY_ROUTE, type LaborBudget, type PeriodSummary, type ShiftSnapshot, type ShiftSummary, type Tone } from "./lib/shift-summary";
+import { buildShiftSummary, encodeSnapshot, SUMMARY_ROUTE, type LaborBudget, type PaceSnapshot, type PeriodSummary, type ShiftSnapshot, type ShiftSummary, type Tone } from "./lib/shift-summary";
 
 const money = (n: number) => (n < 0 ? "-" : "") + "$" + Math.round(Math.abs(n)).toLocaleString("en-US");
 const signedMoney = (n: number) => (n > 0 ? "+" : n < 0 ? "-" : "±") + "$" + Math.round(Math.abs(n)).toLocaleString("en-US");
@@ -14,6 +14,7 @@ const hrs = (n: number) => {
   const r = Math.round(Math.abs(n) * 10) / 10;
   return (n < 0 ? "-" : "") + (Number.isInteger(r) ? r : r.toFixed(1)) + (r === 1 ? " hr" : " hrs");
 };
+const money2 = (n: number) => "$" + n.toFixed(2);
 const signedHrs = (n: number) => (n > 0 ? "+" : n === 0 ? "±" : "") + hrs(n);
 
 const card = "rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm sm:p-5 dark:border-zinc-800 dark:bg-zinc-900 print:break-inside-avoid print:rounded-none print:border-zinc-300 print:p-3 print:shadow-none";
@@ -148,10 +149,51 @@ function PeriodCard({ p }: { p: PeriodSummary }) {
         <div className={row}><span>Budget to date</span><span>{money(p.labor.budget)} · {pct(p.labor.budgetPct)}</span></div>
         <div className={row}><span>Variance</span><span className={`font-medium ${toneText[lTone]}`}>{signedMoney(p.labor.varAmt)} {p.labor.varAmt > 0 ? "over" : "under"}</span></div>
       </div>
+      {p.cover && (
+        <div className="mt-3 divide-y divide-zinc-100 border-t border-zinc-200 pt-2 text-sm tabular-nums dark:divide-zinc-800 dark:border-zinc-700">
+          <div className="pb-1 text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Per guest</div>
+          <div className={row}><span>Labor (all-in)</span><span>{money2(p.cover.laborPerGuest)} <span className="text-zinc-500">· {money2(p.cover.projectedLaborPerGuest)} at pace</span></span></div>
+          <div className={row}><span>Guests per gaucho-hour</span><span>{p.cover.guestsPerGauchoHour.toFixed(1)} <span className="text-zinc-500">· {hrs(p.cover.gauchoHours)} of gauchos</span></span></div>
+          {p.cover.meatPerGuest !== null && p.cover.primePerGuest !== null && (
+            <>
+              <div className={row}><span>Meat</span><span>{money2(p.cover.meatPerGuest)}</span></div>
+              <div className={`${row} font-semibold`}><span>Prime cost</span><span>{money2(p.cover.primePerGuest)}{p.cover.primePct !== null ? ` · ${pct(p.cover.primePct)} of sales` : ""}{p.cover.projectedPrimePerGuest !== null ? <span className="font-normal text-zinc-500"> · {money2(p.cover.projectedPrimePerGuest)} at pace</span> : null}</span></div>
+            </>
+          )}
+        </div>
+      )}
       <p className="mt-3 rounded-lg bg-zinc-50 p-2.5 text-xs text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300 print:bg-white print:p-0">
         <strong>At this pace:</strong> {money(p.sales.projected)} sales (forecast {money(p.sales.forecastTotal)}){p.guests ? `, ${p.guests.projected.toLocaleString("en-US")} guests` : ""}; labor {money(p.labor.projected)} ({pct(p.labor.projectedPct)}) vs <span className={toneText[pTone]}>{money(p.labor.projectedBudget)} budget</span>.
       </p>
     </div>
+  );
+}
+
+const TIER: Record<"premium" | "core" | "value", string> = { premium: "Premium", core: "Core", value: "Value" };
+
+function PaceCard({ pace }: { pace: PaceSnapshot }) {
+  const perGaucho = pace.gauchoHours > 0 ? pace.skewers / pace.gauchoHours : 0;
+  const hot = pace.cuts.filter((c) => c.tier === "premium" && c.status === "hot");
+  const tempoTone: Tone = perGaucho > pace.bandMax || perGaucho < pace.bandMin ? "warning" : "success";
+  const premTone: Tone = pace.premiumShare > pace.premiumPlanShare * 1.2 ? "warning" : "success";
+  return (
+    <section className={card} aria-labelledby="sum-pace">
+      <h2 id="sum-pace" className="text-base font-semibold">Passador pace</h2>
+      <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">Skewers served so far, per gaucho-hour and by cut. Rotation = skewers of a cut per hour per 100 guests in the room against its plan (premium cuts are planned lower while the room fills). Sample counts.</p>
+      <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4 print:grid-cols-4">
+        <div><div className="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Skewers per gaucho-hr</div><div className={`text-lg font-semibold tabular-nums ${toneText[tempoTone]}`}>{perGaucho.toFixed(1)}</div><div className="text-xs text-zinc-500 dark:text-zinc-400">Band {pace.bandMin}&ndash;{pace.bandMax}</div></div>
+        <div><div className="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Skewers served</div><div className="text-lg font-semibold tabular-nums">{Math.round(pace.skewers).toLocaleString("en-US")}</div><div className="text-xs text-zinc-500 dark:text-zinc-400">{hrs(pace.gauchoHours)} of gauchos</div></div>
+        <div><div className="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Premium share</div><div className={`text-lg font-semibold tabular-nums ${toneText[premTone]}`}>{pct(pace.premiumShare)}</div><div className="text-xs text-zinc-500 dark:text-zinc-400">Plan {pct(pace.premiumPlanShare)}</div></div>
+        <div><div className="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Premium running hot</div><div className={`text-lg font-semibold tabular-nums ${hot.length ? toneText.warning : toneText.success}`}>{hot.length}</div><div className="text-xs text-zinc-500 dark:text-zinc-400">{hot.map((c) => c.name).join(", ") || "None over plan"}</div></div>
+      </div>
+      <div className="mt-3">
+        <Table
+          head={["Cut", "Tier", "Skewers", "Per 100 guests/hr", "Plan", "Status"]}
+          rows={pace.cuts.map((c) => [c.name, TIER[c.tier], c.skewers, c.per100.toFixed(1), c.plan100.toFixed(1), c.status === "hot" ? (c.tier === "premium" ? "Running hot" : "Over plan") : c.status === "slow" ? "Slow" : "On pace"])}
+          min="30rem"
+        />
+      </div>
+    </section>
   );
 }
 
@@ -278,6 +320,23 @@ export default function SummaryPage({ snapshot, backHref, backLabel }: { snapsho
             </span>
           </section>
         )}
+
+        {s.cover && (
+          <section aria-labelledby="sum-cover" className="space-y-2">
+            <div>
+              <h2 id="sum-cover" className="text-base font-semibold">Labor per guest &amp; prime cost</h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Labor tied to covers for {s.closed ? "the shift" : "the shift at projected close"}, next to meat cost per guest. Gaucho hours leave out trainees; prime cost is all-in labor plus meat.</p>
+            </div>
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 print:grid-cols-4 print:gap-2">
+              <Kpi label="Guests per gaucho-hour" value={s.cover.guestsPerGauchoHour.toFixed(1)} detail={`Scheduled ${s.cover.schedGuestsPerGauchoHour.toFixed(1)} · ${hrs(s.cover.gauchoHours)} of gauchos`} tone={s.cover.guestsPerGauchoHour >= s.cover.schedGuestsPerGauchoHour ? "success" : "warning"} />
+              <Kpi label="Labor per guest" value={money2(s.cover.laborPerGuest)} detail={`All-in${s.cover.dayLaborPerGuest !== null ? ` · day ${money2(s.cover.dayLaborPerGuest)}` : ""} · Scheduled ${money2(s.cover.schedLaborPerGuest)}`} tone={s.cover.laborPerGuest <= s.cover.schedLaborPerGuest ? "success" : "warning"} />
+              <Kpi label="Meat cost per guest" value={s.cover.meatPerGuest !== null ? money2(s.cover.meatPerGuest) : "\u2014"} detail={s.cover.meatPerGuest !== null && s.sales.projectedTotal > 0 && s.cover.guests > 0 ? `${pct(s.cover.meatPerGuest / (s.sales.projectedTotal / s.cover.guests))} of sales per guest` : "Not provided"} />
+              <Kpi label="Prime cost per guest" value={s.cover.primePerGuest !== null ? money2(s.cover.primePerGuest) : "\u2014"} detail={s.cover.primePct !== null ? `${pct(s.cover.primePct)} of sales` : "Needs meat cost"} />
+            </div>
+          </section>
+        )}
+
+        {snap.pace && snap.pace.skewers > 0 && <PaceCard pace={snap.pace} />}
 
         <section className={`${card} grid gap-5 ${s.guests ? "md:grid-cols-2 print:grid-cols-2" : ""}`} aria-label="Hourly">
           <MiniChart title="Sales vs forecast by hour" labels={labels} forecast={s.hours.map((h) => h.forecastSales)} actual={s.hours.map((h) => h.actualSales)} format={money} />

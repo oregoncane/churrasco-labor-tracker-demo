@@ -7,6 +7,8 @@ import NotificationCard from "./NotificationCard";
 import type { DemoAlert } from "./notifications";
 import { buildPeriods, hourCost, isOtHour, shiftCost, shiftHours, summaryUrl, worksAt, type DayFigures, type ShiftSnapshot, type SnapshotAction, type SnapshotFlag } from "./lib/shift-summary";
 import * as C from "./lib/churrasco";
+import * as P from "./lib/passador";
+import { coverFigures } from "./lib/prime";
 import {
   btn,
   btnPrimary,
@@ -44,6 +46,8 @@ const START_NOW = 8; // 6pm: lunch is in the books, dinner is building
 const FLOOR_POSITIONS: C.PositionId[] = ["gaucho", "server"];
 const SEND_RANK: Partial<Record<C.PositionId, number>> = { busser: 0, host: 1, server: 2, gaucho: 2 };
 
+const MEAT_DEMO = "https://oregoncane.github.io/churrasco-meat-cost-demo/";
+const money2 = (n: number) => "$" + n.toFixed(2);
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
 const spanLabel = (s: { start: number; end: number; onCall?: boolean }) => (s.onCall && s.end <= s.start ? "On call" : `${C.hourName(s.start)}\u2013${C.hourName(s.end)}`);
 
@@ -63,6 +67,7 @@ export function churrascoDayFigures(S: C.Settings): (iso: string, wd: number) =>
       actualSales: p.sales * f,
       forecastGuests: p.guests,
       actualGuests: Math.round(p.guests * f),
+      gauchoHours: p.gauchoHours,
       labor: { hourly: p.lines.hourly * flex, manager: p.lines.manager, training: p.lines.training },
       schedLabor: sched,
     };
@@ -82,6 +87,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   const [now, setNow] = useState(START_NOW);
   const [scenario, setScenario] = useState<Scenario>("normal");
   const [exclude, setExclude] = useState(true);
+  const [meatPerGuest, setMeatPerGuest] = useState(S.meatCostPerGuest);
   const [unit, setUnit] = useState<LaborUnit>("dollars");
   const [chartView, setChartView] = useState<ChartView>("hourly");
   const [starts, setStarts] = useState<Record<string, number>>({});
@@ -157,6 +163,24 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   const schedSplh = daySchedHoursToDate > 0 ? forecastToDate / daySchedHoursToDate : 0;
   const guestsPerLaborHour = dayHoursToDate > 0 ? guestsToDate / dayHoursToDate : 0;
 
+  // ---- labor tied to covers: gaucho hours exclude trainees; prime cost is always all-in labor + meat
+  const gauchoHrsToDate = C.gauchoHoursOf(actual, 0, now);
+  const gauchoHrsEod = C.gauchoHoursOf(actual);
+  const gauchoHrsSched = C.gauchoHoursOf(shifts);
+  const coverToDate = coverFigures({ guests: guestsToDate, sales: salesToDate, labor: allInToDate, gauchoHours: gauchoHrsToDate, meatPerGuest });
+  const coverEod = coverFigures({ guests: projEodGuests, sales: projEodSales, labor: projAllIn, gauchoHours: gauchoHrsEod, meatPerGuest });
+  const coverSched = coverFigures({ guests: forecastEodGuests, sales: forecastEodSales, labor: cost(shifts), gauchoHours: gauchoHrsSched, meatPerGuest });
+  const dayLaborPerGuestEod = projEodGuests > 0 ? projDayLabor / projEodGuests : 0;
+  const laborPerGuestEod = exclude ? dayLaborPerGuestEod : coverEod.laborPerGuest;
+  const primeTone: Tone | undefined = projEodGuests > 0 ? (coverEod.primePct > S.primeTargetPct ? "warning" : "success") : undefined;
+
+  // ---- passador pace: skewers by hour and cut for the closed hours (sample counts from the guest model)
+  const gauchoFloor = C.HOUR_LABELS.map((_, h) => floorAt(actual, "gaucho", h));
+  const paceHours = P.paceByHour(S, day, house, gauchoFloor, now);
+  const pace = P.summarizePace(S, paceHours);
+  const paceGuide = P.paceGuidance(S, paceHours, house, now);
+  const paceTone: Tone | undefined = pace.skewers === 0 ? undefined : pace.perGauchoHour > S.paceMax ? "warning" : pace.perGauchoHour >= S.paceMin ? "success" : undefined; // slow lunch and lull hours pull the day average down; hour by hour is where light shows
+
   // ---- actions
   const sendHome = (id: string) => {
     setEnds((p) => ({ ...p, [id]: now }));
@@ -179,6 +203,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
     setTrainingIds({});
     setActions([]);
     setFlags([]);
+    setMeatPerGuest(S.meatCostPerGuest);
   };
   const remaining = (sh: Live) => ({ cost: shiftCost(sh, ot, now, CLOSE), hours: shiftHours(sh, now, CLOSE) });
   const callInCost = (sh: Live) => {
@@ -284,6 +309,9 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
     });
   }
 
+  // Premium cuts running hot and gauchos stretched also raise a live alert (and land in the shift summary's timeline).
+  for (const g of paceGuide) if (g.kind === "hot" || g.kind === "tempo") alerts.push({ title: g.title, detail: g.detail, meta: g.meta, tone: g.tone });
+
   const flagKey = alerts.filter((a) => a.tone !== "success").map((a) => a.title).join("|");
   useEffect(() => {
     if (now <= 0 || now > CLOSE) return;
@@ -334,6 +362,8 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
       scenario: SCENARIO_LABEL[scenario],
       periods: buildPeriods(date, churrascoDayFigures(S)),
       laborBudget: { mode: "pct", pct: S.targetPct },
+      meatCostPerGuest: meatPerGuest,
+      ...(pace.skewers > 0 ? { pace: P.paceSnapshot(S, pace) } : {}),
     };
     window.open(summaryUrl(window.location.href, snap), "_blank", "noopener");
   };
@@ -410,7 +440,9 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
     ["Guests & sales vs forecast", "sales"],
     [byDollars ? "Labor cost by hour" : "Labor hours by hour", "labor"],
     ["Labor by department", "dept"],
+    ["Labor per guest & prime cost", "prime"],
     ["Gaucho coverage", "coverage"],
+    ["Passador pace", "pace"],
     ["Today's schedule", "today"],
     ["Alerts", "alerts"],
   ];
@@ -560,6 +592,45 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
         </div>
       </section>
 
+      <section id="prime" className={`${card} scroll-mt-4`} aria-labelledby="prime-h">
+        <h2 id="prime-h" className="text-lg font-semibold">Labor per guest &amp; prime cost</h2>
+        <p className={hint}>
+          Labor tied to covers, next to meat cost per guest. Gaucho hours are paid hours for gauchos on the floor (trainees and setup included in cost, trainees left out of the count). Prime cost is always all-in labor plus meat, per guest.
+        </p>
+        <div className="mt-3 flex flex-wrap items-end gap-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-700">
+          <label className="text-sm">
+            <span className={fieldLabel}>Meat cost per guest</span>
+            <span className="relative block w-36">
+              <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-zinc-500">$</span>
+              <input type="number" inputMode="decimal" min={0} step={0.1} className={`${field} pl-6`} value={meatPerGuest} onChange={(e) => setMeatPerGuest(Math.max(0, Number(e.target.value) || 0))} aria-label="Meat cost per guest" />
+            </span>
+          </label>
+          <p className="max-w-xl text-xs text-zinc-500 dark:text-zinc-400">
+            Sample default {money(S.meatCostPerGuest)} is the <a href={MEAT_DEMO} className="font-medium text-emerald-700 hover:underline dark:text-emerald-400">Churrasco Meat Cost demo</a>&rsquo;s default mix. Type the cost per guest from your own meat tracker. It resets with the shift; set a standing default in the staffing rules.
+          </p>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Metric label="Guests per gaucho-hour" value={gauchoHrsToDate > 0 ? coverToDate.guestsPerGauchoHour.toFixed(1) : "\u2014"} detail={`To date \u00b7 Sched ${coverSched.guestsPerGauchoHour.toFixed(1)} \u00b7 Proj. ${coverEod.guestsPerGauchoHour.toFixed(1)} (${hoursLabel(gauchoHrsEod)} of gauchos)`} />
+          <Metric label={exclude ? "Day labor per guest" : "Labor per guest (all-in)"} value={projEodGuests > 0 ? money2(laborPerGuestEod) : "\u2014"} detail={`Projected day \u00b7 ${exclude ? `All-in ${money2(coverEod.laborPerGuest)} \u00b7 ` : ""}Sched all-in ${money2(coverSched.laborPerGuest)}`} tone={dayTone} />
+          <Metric label="Meat cost per guest" value={money2(meatPerGuest)} detail={coverEod.salesPerGuest > 0 ? `${pct(meatPerGuest / coverEod.salesPerGuest)} of ${money2(coverEod.salesPerGuest)} sales per guest` : undefined} />
+          <Metric label="Prime cost per guest" value={projEodGuests > 0 ? money2(coverEod.primePerGuest) : "\u2014"} detail={`${pct(coverEod.primePct)} of sales \u00b7 target ${pct(S.primeTargetPct)} \u00b7 to date ${money2(coverToDate.primePerGuest)}`} tone={primeTone} />
+        </div>
+        <div className="mt-3">
+          <DataTable
+            columns={["Per guest", "To date", "Scheduled", "Projected"]}
+            align={["start", "end", "end", "end"]}
+            minWidth="26rem"
+            rows={[
+              ["Labor (all-in)", money2(coverToDate.laborPerGuest), money2(coverSched.laborPerGuest), money2(coverEod.laborPerGuest)],
+              ["Meat", money2(meatPerGuest), money2(meatPerGuest), money2(meatPerGuest)],
+              [<strong key="p">Prime cost</strong>, <strong key="a">{money2(coverToDate.primePerGuest)}</strong>, <strong key="b">{money2(coverSched.primePerGuest)}</strong>, <strong key="c">{money2(coverEod.primePerGuest)}</strong>],
+              ["Prime cost % of sales", pct(coverToDate.primePct), pct(coverSched.primePct), pct(coverEod.primePct)],
+            ]}
+          />
+        </div>
+        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">{now < CLOSE ? "To date runs high on labor per guest and low on guests per gaucho-hour while the dinner rush is still ahead; scheduled and projected are full-day figures. " : ""}The shift summary carries these figures, and the week-to-date and month-to-date cards show the same numbers.</p>
+      </section>
+
       <section id="coverage" className={`${card} scroll-mt-4`} aria-labelledby="cov-h">
         <h2 id="cov-h" className="text-lg font-semibold">Gaucho coverage</h2>
         <p className={hint}>
@@ -586,6 +657,66 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
           />
         </div>
         <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">On the floor / needed by the ratio.</p>
+      </section>
+
+      <section id="pace" className={`${card} scroll-mt-4`} aria-labelledby="pace-h">
+        <h2 id="pace-h" className="text-lg font-semibold">Passador pace</h2>
+        <p className={hint}>
+          Skewers served per gaucho per hour, and how often each cut goes around the room. Healthy tempo is {S.paceMin}&ndash;{S.paceMax} skewers per gaucho-hour (editable in the staffing rules). Premium cuts are planned lower while the room is still filling so value and core cuts lead, and a premium cut running {Math.round(P.HOT_OVER * 100)}% over its plan is flagged. Skewer counts here are sample data from the guest model; a real install would feed in a skewer tally.
+        </p>
+        {now <= 0 || pace.skewers === 0 ? (
+          <p className="mt-3 rounded-xl bg-zinc-50 p-3 text-sm text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">Advance the clock to see skewers served.</p>
+        ) : (
+          <>
+            <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Metric label="Skewers per gaucho-hour" value={pace.perGauchoHour.toFixed(1)} detail={`Band ${S.paceMin}\u2013${S.paceMax} \u00b7 ${count(pace.skewers)} skewers in ${hoursLabel(pace.gauchoHours)}`} tone={paceTone} />
+              <Metric label="Premium share of skewers" value={pct(pace.premiumShare)} detail={`Plan ${pct(pace.premiumPlanShare)} \u00b7 picanha, filet, ancho, lamb chops`} tone={pace.premiumShare > pace.premiumPlanShare * (1 + P.HOT_OVER) ? "warning" : "success"} />
+              <Metric label="Premium cuts running hot" value={String(pace.cuts.filter((r) => r.cut.tier === "premium" && r.status === "hot").length)} detail={pace.cuts.filter((r) => r.cut.tier === "premium" && r.status === "hot").map((r) => r.cut.name).join(", ") || "None over plan"} tone={pace.cuts.some((r) => r.cut.tier === "premium" && r.status === "hot") ? "warning" : "success"} />
+              <Metric label="Avg cost per skewer" value={money2(pace.cuts.reduce((a, r) => a + r.skewers * P.costPerSkewer(r.cut), 0) / Math.max(1, pace.skewers))} detail={`Plan ${money2(pace.cuts.reduce((a, r) => a + r.plan * P.costPerSkewer(r.cut), 0) / Math.max(1, pace.cuts.reduce((a, r) => a + r.plan, 0)))} \u00b7 raw meat on ~${P.OZ_PER_SKEWER} oz carved`} />
+            </div>
+            <ul className="mt-4 divide-y divide-zinc-100 dark:divide-zinc-800" aria-label="Pace guidance" aria-live="polite">
+              {paceGuide.map((g) => (
+                <li key={g.title} className="flex flex-col gap-1 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                  <div>
+                    <div className="font-medium">{g.title}</div>
+                    <div className="text-sm text-zinc-600 dark:text-zinc-400">{g.detail}</div>
+                  </div>
+                  <span className={`shrink-0 self-start rounded-full px-2.5 py-0.5 text-xs font-medium ${toneBadge[g.tone]}`}>{g.meta}</span>
+                </li>
+              ))}
+            </ul>
+            <h3 className="mt-4 text-sm font-medium">Rotation by cut</h3>
+            <DataTable
+              columns={["Cut", "Tier", "Cost / skewer", "Skewers", "Per 100 guests / hr", "Plan", "Status"]}
+              align={["start", "start", "end", "end", "end", "end", "end"]}
+              minWidth="42rem"
+              rows={pace.cuts.map((r) => [
+                r.cut.name,
+                P.TIER_LABEL[r.cut.tier],
+                money2(P.costPerSkewer(r.cut)),
+                String(r.skewers),
+                r.per100.toFixed(1),
+                r.plan100.toFixed(1),
+                r.status === "hot" ? { text: r.cut.tier === "premium" ? "Running hot" : "Over plan", tone: r.cut.tier === "premium" ? ("danger" as Tone) : ("warning" as Tone) } : r.status === "slow" ? { text: "Slow", tone: "warning" as Tone } : { text: "On pace", tone: "success" as Tone },
+              ])}
+            />
+            <h3 className="mt-4 text-sm font-medium">Pace by hour</h3>
+            <DataTable
+              columns={["Hour", "In the room", "Gauchos", "Skewers", "Per gaucho-hr", "Premium share (plan)"]}
+              align={["start", "end", "end", "end", "end", "end"]}
+              minWidth="36rem"
+              rows={paceHours.map((r) => [
+                r.label + (r.filling ? " \u00b7 filling" : ""),
+                count(r.house),
+                String(r.gauchos),
+                String(r.skewers),
+                r.skewers === 0 ? "\u2014" : r.perGauchoHour > S.paceMax ? { text: r.perGauchoHour.toFixed(1), tone: r.tone ?? ("warning" as Tone) } : r.perGauchoHour < S.paceMin && r.gauchos > S.minGauchos ? { text: r.perGauchoHour.toFixed(1), tone: "warning" as Tone } : r.perGauchoHour.toFixed(1),
+                r.skewers === 0 ? "\u2014" : r.premiumShare > r.premiumPlanShare * (1 + P.HOT_OVER) ? { text: `${pct(r.premiumShare)} (${pct(r.premiumPlanShare)})`, tone: "warning" as Tone } : `${pct(r.premiumShare)} (${pct(r.premiumPlanShare)})`,
+              ])}
+            />
+            <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">Rotation = skewers of a cut per hour per 100 guests in the room. Setup and empty hours have no pace.</p>
+          </>
+        )}
       </section>
 
       <section id="today" className={`${card} scroll-mt-4`} aria-labelledby="today-h">

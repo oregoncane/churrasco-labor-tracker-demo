@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import ChurrascoDemo from "./ChurrascoDemo";
+import { LocationCompare } from "./Locations";
 import { Breakdown, RulesPanel, ScheduleBuilder } from "./Planner";
 import { DEFAULT_SETTINGS, sanitizeSettings, type Settings } from "./lib/churrasco";
 
@@ -64,6 +65,9 @@ export default function App() {
             <a href="#builder" className={link}>Schedule Builder &darr;</a>
             <a href="#live" className={link}>Live shift &darr;</a>
             <a href="#breakdown" className={link}>Weekly &amp; monthly &darr;</a>
+            <a href="#prime" className={link}>Labor per guest &darr;</a>
+            <a href="#pace" className={link}>Passador pace &darr;</a>
+            <a href="#locations" className={link}>Locations &darr;</a>
           </p>
         </section>
 
@@ -73,6 +77,7 @@ export default function App() {
           <ChurrascoDemo key={`${day}-${JSON.stringify(settings)}`} settings={settings} day={day} onDay={setDay} />
         </div>
         <Breakdown settings={settings} />
+        <LocationCompare settings={settings} />
       </main>
 
       <footer className="border-t border-zinc-200 py-5 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
