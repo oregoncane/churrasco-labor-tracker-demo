@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ChurrascoDemo from "./ChurrascoDemo";
 import { LocationCompare } from "./Locations";
 import { Breakdown, RulesPanel, ScheduleBuilder } from "./Planner";
-import { DEFAULT_SETTINGS, sanitizeSettings, type Settings } from "./lib/churrasco";
+import { DEFAULT_SETTINGS, planWeek, sanitizeSettings, type Settings } from "./lib/churrasco";
+import { HoursBudgetCard, thisMonday } from "./ServicePanels";
 
 const KEY = "churrasco-labor-settings-v1";
 const LINKS = [
@@ -30,6 +31,8 @@ export default function App() {
       /* private mode */
     }
   }, [settings]);
+  const monday = useMemo(() => thisMonday(), []);
+  const budgetPlans = useMemo(() => planWeek(settings, monday).days, [settings, monday]);
   const openDay = (d: number) => {
     setDay(d);
     requestAnimationFrame(() => document.getElementById("live")?.scrollIntoView({ behavior: "smooth" }));
@@ -62,7 +65,9 @@ export default function App() {
           </p>
           <p className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-sm font-medium">
             <a href="#rules" className={link}>Staffing rules &darr;</a>
+            <a href="#hours-of-service" className={link}>Hours &amp; overtime &darr;</a>
             <a href="#builder" className={link}>Schedule Builder &darr;</a>
+            <a href="#hours-budget" className={link}>Suggested hours &darr;</a>
             <a href="#live" className={link}>Live shift &darr;</a>
             <a href="#breakdown" className={link}>Weekly &amp; monthly &darr;</a>
             <a href="#prime" className={link}>Labor per guest &darr;</a>
@@ -72,7 +77,8 @@ export default function App() {
         </section>
 
         <RulesPanel settings={settings} onChange={setSettings} />
-        <ScheduleBuilder settings={settings} onOpenDay={openDay} />
+        <ScheduleBuilder settings={settings} onOpenDay={openDay} onChange={setSettings} />
+        <HoursBudgetCard settings={settings} onChange={setSettings} plans={budgetPlans} />
         <div id="live" className="scroll-mt-4">
           <ChurrascoDemo key={`${day}-${JSON.stringify(settings)}`} settings={settings} day={day} onDay={setDay} />
         </div>

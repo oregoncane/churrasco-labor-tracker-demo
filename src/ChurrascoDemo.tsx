@@ -56,9 +56,8 @@ const historyFactor = (iso: string) => 0.9 + ((Number(iso.slice(8, 10)) * 37) % 
 
 /** Per-day figures for the week/month to date: the built plan for that weekday, with sample actuals for past days. */
 export function churrascoDayFigures(S: C.Settings): (iso: string, wd: number) => DayFigures {
-  const plans = C.DAYS.map((_, d) => C.dayPlan(S, d));
   return (iso, wd) => {
-    const p = plans[wd];
+    const p = C.dayPlan(S, wd, iso); // that date's plan: hours of service and any guest adjustments
     const f = historyFactor(iso);
     const flex = 1 + (f - 1) * 0.3; // labor flexes a little with business (send-homes, call-ins)
     const sched = { hourly: p.lines.hourly, manager: p.lines.manager, training: p.lines.training };
@@ -96,13 +95,19 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   const [actions, setActions] = useState<SnapshotAction[]>([]);
   const [flags, setFlags] = useState<SnapshotFlag[]>([]);
 
-  const ot = S.otAfterHours;
+  // Every shift carries its person's state overtime line (otAt / dtAt) from the week plan.
+  const ot = C.NO_OT;
+  const date = dateForWeekday(day);
+  const otRule = C.otRuleOf(S);
+  const dayClose = C.dayCloseOf(S, day) || CLOSE;
+  const closedToday = C.isClosedDay(S, day);
+  const fcst = useMemo(() => C.dayForecast(S, day, date), [S, day, date]);
   const byDollars = unit === "dollars";
   const target = exclude ? S.dayTargetPct : S.targetPct;
   const targetLabel = pct(target);
 
   // ---- schedule: scheduled spans, then actual spans after send-home / call-in
-  const base = useMemo(() => C.buildDaySchedule(S, day), [S, day]);
+  const base = useMemo(() => C.dayPlan(S, day, date).shifts, [S, day, date]);
   const shifts: Live[] = base.map((sh) => ({ ...sh, training: trainingIds[sh.id] ?? !!sh.training }));
   const actual: Live[] = shifts.map((sh) => ({ ...sh, start: starts[sh.id] ?? sh.start, end: ends[sh.id] ?? sh.end }));
   const inDay = (sh: Live) => !(exclude && C.isExcluded(sh));
@@ -114,7 +119,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   const headsAt = (list: Live[], h: number) => list.reduce((a, sh) => a + (worksAt(sh, h) ? 1 : 0), 0);
 
   // ---- guests and sales
-  const fcstGuests = C.guestsByHour(S.guestsByDay[day] ?? 0, S.hourShare);
+  const fcstGuests = fcst.arrivals;
   const scale = SCALES[scenario];
   const actGuests = fcstGuests.map((g, h) => Math.round(g * scale * PATTERN[h]));
   const fcstSales = fcstGuests.map((g, h) => C.salesFor(S, g, h));
@@ -188,7 +193,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   };
   const callIn = (id: string) => {
     setStarts((p) => ({ ...p, [id]: now }));
-    setEnds((p) => ({ ...p, [id]: CLOSE }));
+    setEnds((p) => ({ ...p, [id]: Math.max(now, dayClose) }));
     setActions((a) => [...a, { hour: now, kind: "call-in", shiftId: id }]);
   };
   const changeScenario = (v: Scenario) => {
@@ -207,7 +212,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   };
   const remaining = (sh: Live) => ({ cost: shiftCost(sh, ot, now, CLOSE), hours: shiftHours(sh, now, CLOSE) });
   const callInCost = (sh: Live) => {
-    const span = { ...sh, start: now, end: CLOSE };
+    const span = { ...sh, start: now, end: Math.max(now, dayClose) };
     return { cost: shiftCost(span, ot), hours: shiftHours(span) };
   };
   const counts = (sh: Live) => inDay(sh); // does this shift move the day-view number?
@@ -284,15 +289,19 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
     if (sh.end <= now) continue;
     let otH = 0;
     let first = -1;
+    let c = 0;
     for (let h = sh.start; h < sh.end; h++) if (isOtHour(sh, h, ot)) {
       if (first < 0) first = h;
-      if (h >= now) otH += 1;
+      if (h >= now) {
+        otH += 1;
+        c += hourCost(sh, h, ot) - sh.wage;
+      }
     }
     if (otH <= 0) continue;
-    const c = otH * sh.wage * 0.5;
+    const why = (sh.otAt ?? ot) <= 0 ? "a 7th straight day" : (sh.weekBefore ?? 0) + (sh.otAt ?? ot) >= 40 ? "40 hours this week" : `${sh.otAt} hours today`;
     const a: Alert = {
       title: first >= now ? `${sh.name} approaches overtime` : `${sh.name} is in overtime`,
-      detail: first >= now ? `${sh.name} hits ${ot} hours at ${C.hourName(first)}. Cutting them then avoids ${hoursLabel(otH)} at time-and-a-half (${money(c)} extra).` : `${hoursLabel(otH)} of overtime left through close if they stay (${money(c)} premium).`,
+      detail: first >= now ? `${sh.name} hits overtime (${why}) at ${C.hourName(first)}. Cutting them then avoids ${hoursLabel(otH)} of premium pay (${money(c)} extra).` : `${hoursLabel(otH)} of overtime left through close if they stay (${why}; ${money(c)} premium).`,
       meta: first >= now ? `At ${C.hourName(first)}` : money(c),
       tone: "warning",
     };
@@ -325,7 +334,6 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   }, [now, scenario, flagKey]);
 
   const openSummary = () => {
-    const date = dateForWeekday(day);
     const snap: ShiftSnapshot = {
       v: 1,
       kind: "churrasco",
@@ -353,11 +361,13 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
         ...(sh.onCall ? { onCall: true } : {}),
         ...(sh.mgmt ? { mgmt: true } : {}),
         ...(sh.training ? { training: true } : {}),
+        ...(Number.isFinite(sh.otAt) ? { otAt: Math.min(99, sh.otAt!) } : { otAt: 99 }),
+        ...(Number.isFinite(sh.dtAt) ? { dtAt: Math.min(99, sh.dtAt!) } : { dtAt: 99 }),
       })),
       actions,
       flags,
       targetPct: S.targetPct,
-      otAfterHours: ot,
+      otRule,
       dayExcludesMgmtTraining: exclude,
       scenario: SCENARIO_LABEL[scenario],
       periods: buildPeriods(date, churrascoDayFigures(S)),
@@ -459,6 +469,11 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
         <h2 id="clock-h" className="text-lg font-semibold">Run the shift</h2>
         <p className={hint}>
           Pick a day and the clock starts at 6pm, with lunch in the books and dinner building. Advance the hour to reveal actual guests and sales. The schedule comes from the Schedule Builder above, using the gaucho ratio. Wages are loaded rates.
+        </p>
+        <p role="status" className={`mt-3 rounded-xl px-3 py-2 text-sm ${closedToday ? "bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" : "bg-zinc-50 text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-300"}`}>
+          <strong>{C.DAYS[day]} {date.slice(5).replace("-", "/")}:</strong> {closedToday ? "closed (no guests or shifts). Pick another day or change the hours of service." : C.describeService(C.serviceOf(S, day))}
+          {fcst.labels.length ? ` \u00b7 adjusted: ${fcst.labels.join(", ")}` : fcst.adjusted.day || fcst.adjusted.AM || fcst.adjusted.PM ? " \u00b7 guests adjusted" : ""}
+          {" \u00b7 "}Overtime: {otRule}
         </p>
         <div className="mt-4 grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,13rem)_minmax(0,9rem)_auto_auto_auto]">
           <label className="text-sm">
@@ -736,6 +751,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
                 <span key="n">
                   <span className="font-medium">{sh.name}</span>
                   <span className="block text-xs text-zinc-500">{C.positionLabel(sh.position)} &middot; {C.DEPARTMENTS.find((d) => d.id === sh.dept)!.label}{sh.mgmt ? " \u00b7 always costed" : ""}</span>
+                  {sh.person ? <span className="block text-xs text-zinc-500">{sh.person} &middot; {hoursLabel(sh.weekBefore ?? 0)} earlier this week{Number.isFinite(sh.otAt) && sh.start + (sh.otAt ?? 0) < Math.max(sh.end, sh.start + 1) ? ` \u00b7 overtime from ${C.hourName(sh.start + (sh.otAt ?? 0))}` : ""}</span> : null}
                 </span>,
                 changed ? <span key="s"><span className="text-zinc-400 line-through">{spanLabel(sched)}</span> {spanLabel(sh)}</span> : spanLabel(sh),
                 money(sh.wage),

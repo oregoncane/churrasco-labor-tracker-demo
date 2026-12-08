@@ -2,6 +2,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import * as C from "./lib/churrasco";
 import { btn, btnSm, card, DataTable, field, hoursLabel, money, pct, Segmented } from "./ui";
+import { GuestAdjustments, HoursOfServiceGroup, OvertimeGroup, thisMonday } from "./ServicePanels";
 
 const fieldLabel = "mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400";
 const hint = "mt-1 text-sm text-zinc-600 dark:text-zinc-400";
@@ -106,8 +107,8 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
             <Num label="Weekend extra servers" value={S.weekendExtraServers} onChange={(n) => set("weekendExtraServers", n)} />
           </div>
           <div className="mt-2 divide-y divide-zinc-100 dark:divide-zinc-800">
-            <DayToggleRow label="Host" value={S.host} onChange={(v) => set("host", v)} note="11am to close" />
-            <DayToggleRow label="Busser" value={S.busser} onChange={(v) => set("busser", v)} note="11am to close" />
+            <DayToggleRow label="Host" value={S.host} onChange={(v) => set("host", v)} note="While open (not setup)" />
+            <DayToggleRow label="Busser" value={S.busser} onChange={(v) => set("busser", v)} note="While open (not setup)" />
             <DayToggleRow label="Trainee gaucho (training)" value={S.trainee} onChange={(v) => set("trainee", v)} note="Dinner shift, flagged as training" />
           </div>
           <p className="mt-1 text-xs text-zinc-500">A manager is always on (AM and PM) and always costed.</p>
@@ -127,10 +128,14 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
           <div className="grid grid-cols-2 gap-2">
             <Num label="Day labor target (excl. mgmt & training)" value={Math.round(S.dayTargetPct * 1000) / 10} onChange={(n) => set("dayTargetPct", n / 100)} step={0.5} suffix="%" />
             <Num label="All-in labor target" value={Math.round(S.targetPct * 1000) / 10} onChange={(n) => set("targetPct", n / 100)} step={0.5} suffix="%" />
-            <Num label="Overtime after" value={S.otAfterHours} onChange={(n) => set("otAfterHours", n)} suffix="hrs" />
             <Num label="Longest shift" value={S.maxShiftHours} onChange={(n) => set("maxShiftHours", n)} suffix="hrs" />
           </div>
         </Group>
+      </div>
+
+      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <HoursOfServiceGroup settings={S} onChange={onChange} />
+        <OvertimeGroup settings={S} onChange={onChange} />
       </div>
 
       <div className="mt-4">
@@ -148,7 +153,7 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Group title={`Guest forecast (${count(week)} a week, about ${count((week * 365) / 7 / 12)} a month)`}>
+        <Group title={`Guest forecast, full lunch-and-dinner day (${count(week)} a week, about ${count((week * 365) / 7 / 12)} a month)`}>
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
             {C.DAY_SHORT.map((d, i) => (
               <Num key={d} label={d} value={S.guestsByDay[i]} step={5} onChange={(n) => set("guestsByDay", S.guestsByDay.map((x, j) => (j === i ? n : x)))} />
@@ -168,8 +173,11 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
   );
 }
 
-export function ScheduleBuilder({ settings: S, onOpenDay }: { settings: C.Settings; onOpenDay: (d: number) => void }) {
-  const plans = useMemo(() => C.DAYS.map((_, d) => C.dayPlan(S, d)), [S]);
+export function ScheduleBuilder({ settings: S, onOpenDay, onChange }: { settings: C.Settings; onOpenDay: (d: number) => void; onChange: (s: C.Settings) => void }) {
+  const monday = useMemo(() => thisMonday(), []);
+  const week = useMemo(() => C.planWeek(S, monday), [S, monday]);
+  const plans = week.days;
+  const most = [...week.people].sort((a, b) => b.hours - a.hours)[0];
   const [show, setShow] = useState(5);
   const p = plans[show];
   const posCount = (plan: C.DayPlan, id: C.PositionId) => {
@@ -180,26 +188,36 @@ export function ScheduleBuilder({ settings: S, onOpenDay }: { settings: C.Settin
     <section id="builder" className={`${card} scroll-mt-4`} aria-labelledby="builder-h">
       <h2 id="builder-h" className="text-lg font-semibold">Schedule Builder</h2>
       <p className={hint}>
-        Builds the week from the guest forecast and the rules above: gauchos and servers by guests in the room, a salad-table cook AM and PM, dish, host and busser where switched on, a manager AM and PM, and a gaucho and server on call. Lunch and dinner are separate shifts, so no one hits overtime.
+        Builds the week from the guest forecast and the rules above: gauchos and servers by guests in the room, a salad-table cook AM and PM, dish, host and busser where switched on, a manager AM and PM, and a gaucho and server on call. Lunch and dinner are separate shifts within your hours of service, and closed days and hours get none.
       </p>
+      <GuestAdjustments settings={S} onChange={onChange} plans={plans} />
+      <p className="mt-3 rounded-lg bg-zinc-50 px-3 py-2 text-sm text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-300" role="note">
+        <strong>Overtime rule:</strong> {week.rule} The week plan staffs it with {week.people.length} people (up to {C.MAX_DAYS_PER_WEEK} shifts each{most ? `; most hours: ${most.name}, ${hoursLabel(most.hours)}` : ""}){week.overtimeHours > 0 ? `, with ${hoursLabel(week.overtimeHours)} of overtime` : ", with no one in overtime"}.
+      </p>
+      {week.warnings.length ? (
+        <ul className="mt-2 space-y-1 text-sm text-amber-800 dark:text-amber-300">
+          {week.warnings.map((w) => <li key={w}>&#9888; {w}</li>)}
+        </ul>
+      ) : null}
       <div className="mt-3">
         <DataTable
           columns={["", ...C.DAY_SHORT]}
           align={["start", ...C.DAY_SHORT.map(() => "end" as const)]}
           minWidth="46rem"
           rows={[
-            ["Guests", ...plans.map((x) => count(x.guests))],
+            ["Hours", ...plans.map((x) => (x.closed ? { text: "Closed", tone: "warning" as const } : C.describeService(C.serviceOf(S, x.day)).replace(/^(Lunch only|Dinner only) /, "").replace("Lunch ", "").replace(", dinner ", " & ")))],
+            ["Guests", ...plans.map((x) => (x.forecast.adjusted.day || x.forecast.adjusted.AM || x.forecast.adjusted.PM ? { text: `${count(x.guests)}*`, tone: "warning" as const } : count(x.guests)))],
             ["Sales", ...plans.map((x) => money(x.sales).replace(/\.\d\d$/, ""))],
             ...C.POSITIONS.map((pos) => [pos.label.replace(" table cook", ""), ...plans.map((x) => posCount(x, pos.id))]),
             ["Training", ...plans.map((x) => { const t = x.shifts.filter((s) => s.training); return t.length ? `${t.length} \u00b7 ${hoursLabel(t.reduce((a, s) => a + s.end - s.start, 0))}` : "\u2014"; })],
             ["Hourly labor", ...plans.map((x) => money(x.lines.hourly).replace(/\.\d\d$/, ""))],
             ["All-in labor", ...plans.map((x) => money(x.lines.total).replace(/\.\d\d$/, ""))],
-            [<strong key="d">Day % (excl.)</strong>, ...plans.map((x) => ({ text: pct(x.dayPct), tone: x.dayPct > S.dayTargetPct ? ("warning" as const) : ("success" as const) }))],
-            [<strong key="a">All-in %</strong>, ...plans.map((x) => ({ text: pct(x.allInPct), tone: x.allInPct > S.targetPct ? ("warning" as const) : ("success" as const) }))],
+            [<strong key="d">Day % (excl.)</strong>, ...plans.map((x) => x.closed ? "\u2014" : ({ text: pct(x.dayPct), tone: x.dayPct > S.dayTargetPct ? ("warning" as const) : ("success" as const) }))],
+            [<strong key="a">All-in %</strong>, ...plans.map((x) => x.closed ? "\u2014" : ({ text: pct(x.allInPct), tone: x.allInPct > S.targetPct ? ("warning" as const) : ("success" as const) }))],
           ]}
         />
       </div>
-      <p className="mt-2 text-xs text-zinc-500">Cells show people &middot; hours.</p>
+      <p className="mt-2 text-xs text-zinc-500">Cells show people &middot; hours. * = guests adjusted by hand for that date.</p>
 
       <div className="mt-5 flex flex-wrap items-end justify-between gap-3">
         <label className="text-sm">
@@ -241,7 +259,8 @@ const monthName = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number
 export function Breakdown({ settings: S }: { settings: C.Settings }) {
   const [view, setView] = useState<"week" | "month">("week");
   const [month, setMonth] = useState("2026-12");
-  const week = useMemo(() => C.weekBreakdown(S), [S]);
+  const monday = useMemo(() => thisMonday(), []);
+  const week = useMemo(() => C.weekBreakdown(S, undefined, monday), [S, monday]);
   const mon = useMemo(() => C.monthBreakdown(S, month), [S, month]);
   const rows = view === "week" ? week.days : mon.weeks;
   const total = view === "week" ? week.total : mon.total;

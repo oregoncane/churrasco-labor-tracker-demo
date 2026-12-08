@@ -5,6 +5,9 @@
  * about 4,000-6,000 guests a month).
  */
 import { hourCost, shiftCost, shiftHours, worksAt, type Span } from "./shift-summary";
+import { blendedRate, dayBudget, weekBudget, type DayBudget } from "./labor-budget";
+import { dailyCap, otStartsAt, ruleNote, stateRule, weekPay, wouldCauseOvertime, type DayHours, type OtPolicy } from "./overtime";
+import { applyOverrides, sanitizeOverrides, type SalesOverride } from "./sales-overrides";
 
 /* ------------------------------------------------------------------ day */
 
@@ -88,6 +91,7 @@ export type Settings = {
   dayTargetPct: number;
   maxShiftHours: number;
   minShiftHours: number;
+  /** Old flat overtime line. Kept so saved settings and old links load; overtime now follows `otState`. */
   otAfterHours: number;
   /** Meat cost per guest. Sample default matches the Churrasco Meat Cost demo's default mix; type your own from that tracker. */
   meatCostPerGuest: number;
@@ -96,7 +100,84 @@ export type Settings = {
   /** Healthy passador pace: skewers served per gaucho per hour. Below the band the floor is light; above it gauchos are stretched. */
   paceMin: number;
   paceMax: number;
+  /** Hours of service per weekday, Monday first (lunch and dinner windows on the hour grid). */
+  service: ServiceDay[];
+  /** Two-letter state for overtime rules ("" = federal: 1.5x over 40 hrs/week only). */
+  otState: string;
+  /** State minimum wage (Nevada's daily rule depends on it). null = the built-in default. */
+  stateMinWage: number | null;
+  /** Sales per labor hour target for the suggested-hours budget. */
+  splhTarget: number;
+  /** Suggested hours leave manager and training out (and use the day target), like the live day view. */
+  budgetExcludeMgmt: boolean;
+  /** Manual guest adjustments by date and lunch (AM) / dinner (PM) / whole day: guests or a % bump. */
+  guestOverrides: SalesOverride[];
 };
+
+/* ------------------------------------------------------- hours of service */
+
+/** [open, close) on the hour grid: 1 = 11am ... 12 = 10pm. */
+export type ServiceWindow = [number, number];
+/** A day's service: lunch inside 11am-4pm, dinner inside 4pm-10pm; null = that service is closed. */
+export type ServiceDay = { lunch: ServiceWindow | null; dinner: ServiceWindow | null };
+export const LUNCH_RANGE: ServiceWindow = [SETUP_HOURS, PM_START];
+export const DINNER_RANGE: ServiceWindow = [PM_START, HOUR_LABELS.length];
+export const DEFAULT_SERVICE: ServiceDay = { lunch: [1, 6], dinner: [6, 12] };
+const inWin = (w: ServiceWindow | null, h: number) => !!w && h >= w[0] && h < w[1];
+const inSpan = (w: Span | null, h: number) => !!w && h >= w.start && h < w.end;
+export const serviceOf = (s: Pick<Settings, "service">, day: number): ServiceDay => s.service?.[day] ?? DEFAULT_SERVICE;
+export const isClosedDay = (s: Pick<Settings, "service">, day: number) => {
+  const sv = serviceOf(s, day);
+  return !sv.lunch && !sv.dinner;
+};
+export const isOpenHour = (s: Pick<Settings, "service">, day: number, h: number) => {
+  const sv = serviceOf(s, day);
+  return inWin(sv.lunch, h) || inWin(sv.dinner, h);
+};
+/** e.g. "11am–4pm, 4pm–10pm", "Dinner 5pm–10pm", "Closed". */
+export function describeService(sv: ServiceDay): string {
+  const w = (x: ServiceWindow) => `${hourName(x[0])}\u2013${hourName(x[1])}`;
+  if (!sv.lunch && !sv.dinner) return "Closed";
+  if (sv.lunch && sv.dinner) return sv.lunch[1] === sv.dinner[0] ? `${hourName(sv.lunch[0])}\u2013${hourName(sv.dinner[1])}` : `Lunch ${w(sv.lunch)}, dinner ${w(sv.dinner)}`;
+  return sv.lunch ? `Lunch only ${w(sv.lunch)}` : `Dinner only ${w(sv.dinner!)}`;
+}
+/**
+ * The span each crew works: its service plus a setup hour before it opens. When dinner follows lunch
+ * straight on, the PM crew takes over at the handoff with no extra setup hour (the old 10am-4pm / 4pm-10pm).
+ */
+export function serviceParts(s: Pick<Settings, "service">, day: number): { am: Span | null; pm: Span | null } {
+  const sv = serviceOf(s, day);
+  const am = sv.lunch ? { start: sv.lunch[0] - SETUP_HOURS, end: sv.lunch[1] } : null;
+  const pm = sv.dinner ? { start: am && am.end >= sv.dinner[0] ? sv.dinner[0] : Math.max(am?.end ?? 0, sv.dinner[0] - SETUP_HOURS), end: sv.dinner[1] } : null;
+  return { am, pm };
+}
+/** Last hour anyone works (the day's close on the grid), or 0 when closed. */
+export const dayCloseOf = (s: Pick<Settings, "service">, day: number) => {
+  const { am, pm } = serviceParts(s, day);
+  return pm?.end ?? am?.end ?? 0;
+};
+function sanitizeService(raw: unknown): ServiceDay[] {
+  const win = (x: unknown, [lo, hi]: ServiceWindow): ServiceWindow | null => {
+    if (!Array.isArray(x) || x.length !== 2) return null;
+    const o = Math.round(Number(x[0]));
+    const c = Math.round(Number(x[1]));
+    if (!Number.isFinite(o) || !Number.isFinite(c)) return null;
+    const open = Math.max(lo, Math.min(hi - 1, o));
+    return [open, Math.max(open + 1, Math.min(hi, c))];
+  };
+  return DAYS.map((_, i) => {
+    const r = Array.isArray(raw) ? (raw[i] as Partial<ServiceDay> | undefined) : undefined;
+    if (!r || typeof r !== "object") return { lunch: [...DEFAULT_SERVICE.lunch!], dinner: [...DEFAULT_SERVICE.dinner!] } as ServiceDay;
+    return { lunch: win(r.lunch, LUNCH_RANGE), dinner: win(r.dinner, DINNER_RANGE) };
+  });
+}
+
+/* ---------------------------------------------------------- overtime */
+
+export const otPolicyOf = (s: Pick<Settings, "otState" | "stateMinWage">): OtPolicy => ({ state: s.otState ?? "", minWage: s.stateMinWage });
+export const otRuleOf = (s: Pick<Settings, "otState" | "stateMinWage">) => ruleNote(otPolicyOf(s));
+/** Longest shift for someone at `wage`: the Longest shift setting, capped at the state's daily overtime line. */
+export const maxShiftFor = (s: Settings, wage: number) => Math.max(1, Math.min(s.maxShiftHours, Math.floor(dailyCap(otPolicyOf(s), wage))));
 
 export const DEFAULT_SETTINGS: Settings = {
   rodizioPrice: 69.95,
@@ -137,6 +218,14 @@ export const DEFAULT_SETTINGS: Settings = {
   primeTargetPct: 0.35,
   paceMin: 10,
   paceMax: 22,
+  service: DAYS.map(() => ({ lunch: [1, 6], dinner: [6, 12] })),
+  otState: "",
+  stateMinWage: null,
+  // Sales per labor hour. The sample week runs about $165 per hourly hour; at a 13% day target and
+  // ~$20.50/hr the labor % line works out to ~$157, so labor % binds by default and SPLH binds all-in.
+  splhTarget: 150,
+  budgetExcludeMgmt: true,
+  guestOverrides: [],
 };
 
 const clampInt = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(Number.isFinite(n) ? n : lo)));
@@ -169,6 +258,62 @@ export function guestsInHouse(arrivals: number[], dwellMinutes: number): number[
   });
 }
 
+const BASE_WEEK = "2001-01-01"; // a Monday: dates for plans that aren't tied to a calendar week
+const isoAdd = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+/** The Monday of the week holding `iso`. */
+export const mondayOf = (iso: string) => isoAdd(iso, -weekdayOf(iso));
+
+export type DayForecast = {
+  date: string;
+  closed: boolean;
+  /** Guests arriving each hour, after hours of service and adjustments. */
+  arrivals: number[];
+  lunch: number;
+  dinner: number;
+  /** Before manual adjustments. */
+  base: { lunch: number; dinner: number };
+  adjusted: { day: boolean; AM: boolean; PM: boolean };
+  labels: string[];
+  /** An adjustment on a service that is closed (ignored). */
+  ignored: boolean;
+};
+
+function spread(guests: number, share: number[], mask: (h: number) => boolean): number[] {
+  const m = share.map((x, h) => (mask(h) ? x : 0));
+  if (guests > 0 && m.every((x) => x <= 0)) return guestsByHour(guests, share.map((_, h) => (mask(h) ? 1 : 0)));
+  return guestsByHour(guests, m);
+}
+
+/**
+ * A day's guest forecast. The Mon-Sun forecast is for a full lunch-and-dinner day: hours you are closed
+ * lose their share of guests, and the rest keep the usual hourly shape. Adjustments for that date (guests
+ * or a % bump, for lunch, dinner or the day) then replace the lunch / dinner totals.
+ */
+export function dayForecast(s: Settings, day: number, date?: string): DayForecast {
+  const iso = date ?? isoAdd(BASE_WEEK, day);
+  const sv = serviceOf(s, day);
+  const share = s.hourShare.map((x) => Math.max(0, x));
+  const total = share.reduce((a, b) => a + b, 0);
+  const openShare = share.reduce((a, x, h) => a + (isOpenHour(s, day, h) ? x : 0), 0);
+  const g = total > 0 ? Math.round(((s.guestsByDay[day] ?? 0) * openShare) / total) : 0;
+  let arrivals = spread(g, share, (h) => isOpenHour(s, day, h));
+  const part = (a: number[], am: boolean) => a.reduce((x, y, h) => x + ((h < PM_START) === am ? y : 0), 0);
+  const base = { lunch: part(arrivals, true), dinner: part(arrivals, false) };
+  const mine = (s.guestOverrides ?? []).filter((o) => o.date === iso);
+  const closed = !sv.lunch && !sv.dinner;
+  if (!mine.length) return { date: iso, closed, arrivals, ...base, base, adjusted: { day: false, AM: false, PM: false }, labels: [], ignored: false };
+  const [adj] = applyOverrides([{ date: iso, am: base.lunch, pm: base.dinner, closed }], mine);
+  let lunch = sv.lunch ? Math.round(adj.am) : 0;
+  let dinner = sv.dinner ? Math.round(adj.pm) : 0;
+  if (!sv.dinner && sv.lunch) lunch = Math.round(adj.total);
+  if (!sv.lunch && sv.dinner) dinner = Math.round(adj.total);
+  const ignored = closed || (!sv.lunch && adj.adjusted.AM && !adj.adjusted.day) || (!sv.dinner && adj.adjusted.PM && !adj.adjusted.day);
+  const lunchArr = spread(lunch, share, (h) => h < PM_START && inWin(sv.lunch, h));
+  const dinnerArr = spread(dinner, share, (h) => h >= PM_START && inWin(sv.dinner, h));
+  arrivals = lunchArr.map((x, h) => x + dinnerArr[h]);
+  return { date: iso, closed, arrivals, lunch, dinner, base, adjusted: adj.adjusted, labels: adj.labels, ignored };
+}
+
 export const priceAt = (s: Settings, h: number) => (s.lunchPricing && isLunchHour(h) ? s.lunchPrice : s.rodizioPrice);
 /** Sales for `guests` in hour h: rodizio (lunch price if on) plus the bar/add-on average. */
 export const salesFor = (s: Settings, guests: number, h: number) => guests * (priceAt(s, h) + (s.addOnEnabled ? s.addOnPerGuest : 0));
@@ -195,16 +340,18 @@ export const toggleOn = (t: DayToggle, day: number) => (isWeekend(day) ? t.weeke
 export function staffingNeed(s: Settings, day: number, guests: number[]): Record<PositionId, number[]> {
   const wk = isWeekend(day);
   const need = Object.fromEntries(POSITIONS.map((p) => [p.id, new Array(CLOSE).fill(0)])) as Record<PositionId, number[]>;
+  const { am, pm } = serviceParts(s, day);
   for (let h = 0; h < CLOSE; h++) {
+    if (!inSpan(am, h) && !inSpan(pm, h)) continue; // closed: nobody
     const g = guests[h] ?? 0;
-    const setup = h < SETUP_HOURS;
+    const setup = !isOpenHour(s, day, h);
     need.gaucho[h] = (setup ? s.minGauchos : gauchosFor(s, g)) + (wk ? s.weekendExtraGauchos : 0);
     need.server[h] = (setup ? s.minServers : serversFor(s, g)) + (wk ? s.weekendExtraServers : 0);
     need.host[h] = !setup && toggleOn(s.host, day) ? 1 : 0;
     need.busser[h] = !setup && toggleOn(s.busser, day) ? 1 : 0;
-    need.salad[h] = h < PM_START ? s.saladAm : s.saladPm;
+    need.salad[h] = inSpan(am, h) ? s.saladAm : s.saladPm;
     need.dish[h] = s.dishwashers;
-    need.manager[h] = 1; // always a manager on duty
+    need.manager[h] = 1; // always a manager on duty while open
   }
   return need;
 }
@@ -220,6 +367,13 @@ export type Shift = Span & {
   onCall?: boolean;
   training?: boolean;
   mgmt?: boolean;
+  /** Who works it in the week plan (e.g. "Gaucho C"). */
+  person?: string;
+  /** State overtime: 1.5x from this many hours into the shift, 2x from `dtAt` (Infinity = never). */
+  otAt?: number;
+  dtAt?: number;
+  /** Hours this person already has earlier in the week (week plan). */
+  weekBefore?: number;
 };
 
 /**
@@ -258,29 +412,33 @@ export function shiftsFromNeed(need: number[], minLen: number, maxLen: number): 
 const SPLIT_POSITIONS: PositionId[] = ["gaucho", "server", "host", "busser", "dish"];
 
 /** The recommended schedule for one day, plus one gaucho and one server on call. */
-export function buildDaySchedule(s: Settings, day: number): Shift[] {
-  const guests = guestsInHouse(guestsByHour(s.guestsByDay[day] ?? 0, s.hourShare), s.dwellMinutes);
+export function buildDaySchedule(s: Settings, day: number, date?: string): Shift[] {
+  const guests = guestsInHouse(dayForecast(s, day, date).arrivals, s.dwellMinutes);
   const need = staffingNeed(s, day, guests);
+  const { am: amSpan, pm: pmSpan } = serviceParts(s, day);
+  if (!amSpan && !pmSpan) return [];
+  const close = (pmSpan ?? amSpan)!.end;
   const out: Shift[] = [];
   const add = (position: PositionId, span: Span, extra: Partial<Shift> = {}) => {
     const n = out.filter((x) => x.position === position && !x.onCall).length + 1;
     out.push({ id: `${position}${n}${extra.training ? "t" : ""}`, name: `${positionLabel(position).split("/")[0]} ${n}`, position, dept: deptOf(position), wage: s.wages[position], ...span, ...extra });
   };
   // Lunch (AM) and dinner (PM) are built as separate shifts, the way a churrascaria runs its floor.
+  // Shifts never run past the state's daily overtime line (maxShiftFor).
+  const part = (p: PositionId, span: Span | null) =>
+    span ? shiftsFromNeed(need[p].slice(span.start, span.end), Math.min(s.minShiftHours, span.end - span.start), maxShiftFor(s, s.wages[p])).map((x) => ({ start: x.start + span.start, end: x.end + span.start })) : [];
   for (const p of SPLIT_POSITIONS) {
-    const am = shiftsFromNeed(need[p].slice(0, PM_START), Math.min(s.minShiftHours, PM_START), s.maxShiftHours);
-    const pm = shiftsFromNeed(need[p].slice(PM_START), Math.min(s.minShiftHours, CLOSE - PM_START), s.maxShiftHours).map((x) => ({ start: x.start + PM_START, end: x.end + PM_START }));
-    for (const span of [...am, ...pm]) add(p, span);
+    for (const span of [...part(p, amSpan), ...part(p, pmSpan)]) add(p, span);
   }
-  for (let i = 0; i < s.saladAm; i++) add("salad", { start: 0, end: PM_START });
-  for (let i = 0; i < s.saladPm; i++) add("salad", { start: PM_START, end: CLOSE });
-  add("manager", { start: 0, end: PM_START }, { mgmt: true, name: "Manager (AM)" });
-  add("manager", { start: PM_START, end: CLOSE }, { mgmt: true, name: "Manager (PM)" });
-  if (toggleOn(s.trainee, day)) {
-    out.push({ id: "trainee1", name: "Trainee gaucho", position: "gaucho", dept: "gauchos", wage: s.traineeWage, start: PM_START, end: CLOSE, training: true });
+  if (amSpan) for (let i = 0; i < s.saladAm; i++) add("salad", { ...amSpan });
+  if (pmSpan) for (let i = 0; i < s.saladPm; i++) add("salad", { ...pmSpan });
+  if (amSpan) add("manager", { ...amSpan }, { mgmt: true, name: "Manager (AM)" });
+  if (pmSpan) add("manager", { ...pmSpan }, { mgmt: true, name: "Manager (PM)" });
+  if (toggleOn(s.trainee, day) && pmSpan) {
+    out.push({ id: "trainee1", name: "Trainee gaucho", position: "gaucho", dept: "gauchos", wage: s.traineeWage, start: pmSpan.start, end: pmSpan.end, training: true });
   }
-  out.push({ id: "oncall-gaucho", name: "Gaucho (on call)", position: "gaucho", dept: "gauchos", wage: s.wages.gaucho, start: CLOSE, end: CLOSE, onCall: true });
-  out.push({ id: "oncall-server", name: "Server (on call)", position: "server", dept: "foh", wage: s.wages.server, start: CLOSE, end: CLOSE, onCall: true });
+  out.push({ id: "oncall-gaucho", name: "Gaucho (on call)", position: "gaucho", dept: "gauchos", wage: s.wages.gaucho, start: close, end: close, onCall: true });
+  out.push({ id: "oncall-server", name: "Server (on call)", position: "server", dept: "foh", wage: s.wages.server, start: close, end: close, onCall: true });
   return out;
 }
 
@@ -354,6 +512,9 @@ export const headsAtHour = (shifts: (Shift & Span)[], h: number, excludeMgmtTrai
 
 export type DayPlan = {
   day: number;
+  date: string;
+  closed: boolean;
+  forecast: DayForecast;
   guests: number;
   sales: number;
   lines: LaborLines;
@@ -365,12 +526,124 @@ export type DayPlan = {
   shifts: Shift[];
 };
 
-export function dayPlan(s: Settings, day: number): DayPlan {
-  const g = guestsByHour(s.guestsByDay[day] ?? 0, s.hourShare);
-  const sales = g.reduce((a, x, h) => a + salesFor(s, x, h), 0);
-  const shifts = buildDaySchedule(s, day);
-  const lines = laborLines(shifts, s.otAfterHours);
-  return { day, guests: g.reduce((a, b) => a + b, 0), sales, lines, gauchoHours: gauchoHoursOf(shifts), dayPct: sales > 0 ? lines.hourly / sales : 0, allInPct: sales > 0 ? lines.total / sales : 0, shifts };
+/** Shifts per person per week in the plan (two days off). */
+export const MAX_DAYS_PER_WEEK = 5;
+/** Fallback overtime line when a shift has no state marks (never, in a plan). */
+export const NO_OT = 99;
+
+export type WeekPerson = { name: string; position: PositionId; training: boolean; hours: number; days: number; overtime: number; double: number };
+export type WeekPlan = { weekStart: string; days: DayPlan[]; people: WeekPerson[]; rule: string; warnings: string[]; overtimeHours: number };
+
+const planCache = new WeakMap<Settings, Map<string, WeekPlan>>();
+
+/**
+ * A week of schedules (Mon-Sun), with each shift handed to a person in its position so nobody goes over
+ * 40 hours, into the state's daily overtime, or (California) onto a 7th straight day. Each shift carries
+ * where overtime would start for its person (otAt / dtAt), which the live shift and costs honor.
+ */
+export function planWeek(s: Settings, weekStart = BASE_WEEK): WeekPlan {
+  let byWeek = planCache.get(s);
+  if (!byWeek) planCache.set(s, (byWeek = new Map()));
+  const hit = byWeek.get(weekStart);
+  if (hit) return hit;
+  const policy = otPolicyOf(s);
+  type P = { name: string; position: PositionId; training: boolean; wage: number; days: DayHours[] };
+  const pool: P[] = [];
+  const counter: Record<string, number> = {};
+  const letter = (n: number) => (n < 26 ? String.fromCharCode(65 + n) : `${n + 1}`);
+  const dated = DAYS.map((_, d) => ({ d, date: isoAdd(weekStart, d), shifts: buildDaySchedule(s, d, isoAdd(weekStart, d)) }));
+  const streakBefore = (p: P, date: string) => {
+    let n = 0;
+    for (let k = 1; k <= 6; k++) if (p.days.some((x) => x.date === isoAdd(date, -k))) n++;
+    else break;
+    return n;
+  };
+  for (const { date, shifts } of dated) {
+    for (const sh of [...shifts].sort((a, b) => b.end - b.start - (a.end - a.start))) {
+      const hours = sh.end - sh.start;
+      if (sh.onCall || hours <= 0) {
+        const t = otStartsAt(policy, sh.wage, {});
+        sh.otAt = t.otAt;
+        sh.dtAt = t.dtAt;
+        continue;
+      }
+      const training = !!sh.training;
+      const free = pool.filter((p) => p.position === sh.position && p.training === training && p.days.length < MAX_DAYS_PER_WEEK && !p.days.some((x) => x.date === date));
+      const fits = free.filter((p) => !wouldCauseOvertime(p.days, { date, hours }, sh.wage, policy));
+      let who = fits.sort((a, b) => b.days.reduce((x, y) => x + y.hours, 0) - a.days.reduce((x, y) => x + y.hours, 0))[0];
+      if (!who) {
+        const key = training ? "trainee" : sh.position;
+        const n = counter[key] ?? 0;
+        counter[key] = n + 1;
+        who = { name: `${training ? "Trainee" : positionLabel(sh.position).split("/")[0]} ${letter(n)}`, position: sh.position, training, wage: sh.wage, days: [] };
+        pool.push(who);
+      }
+      const before = weekPay(who.days, sh.wage, policy);
+      const t = otStartsAt(policy, sh.wage, { weekRegularBefore: before.regular, consecutiveDaysBefore: streakBefore(who, date) });
+      sh.person = who.name;
+      sh.weekBefore = before.hours;
+      sh.otAt = t.otAt;
+      sh.dtAt = t.dtAt;
+      who.days.push({ date, hours });
+    }
+  }
+  const days: DayPlan[] = dated.map(({ d, date, shifts }) => {
+    const f = dayForecast(s, d, date);
+    const sales = f.arrivals.reduce((a, x, h) => a + salesFor(s, x, h), 0);
+    const lines = laborLines(shifts, NO_OT);
+    const guests = f.arrivals.reduce((a, b) => a + b, 0);
+    return { day: d, date, closed: f.closed, forecast: f, guests, sales, lines, gauchoHours: gauchoHoursOf(shifts), dayPct: sales > 0 ? lines.hourly / sales : 0, allInPct: sales > 0 ? lines.total / sales : 0, shifts };
+  });
+  const people: WeekPerson[] = pool.map((p) => {
+    const w = weekPay(p.days, p.wage, policy);
+    return { name: p.name, position: p.position, training: p.training, hours: w.hours, days: p.days.length, overtime: w.overtime, double: w.double };
+  });
+  const warnings: string[] = [];
+  const capped = POSITIONS.filter((p) => maxShiftFor(s, s.wages[p.id]) < s.maxShiftHours).map((p) => p.label.replace(" table cook", ""));
+  if (capped.length) warnings.push(`Shifts capped at ${Math.min(...POSITIONS.map((p) => maxShiftFor(s, s.wages[p.id])))} hours for ${capped.join(", ")} (${stateRule(s.otState).name} daily overtime); longest shift is set to ${s.maxShiftHours}.`);
+  for (const dp of days) if (dp.forecast.ignored) warnings.push(`${DAYS[dp.day]} ${dp.date.slice(5)}: an adjustment is on a closed service and is ignored.`);
+  const overtimeHours = people.reduce((a, p) => a + p.overtime + p.double, 0);
+  if (overtimeHours > 0) warnings.push(`${overtimeHours} overtime hours in the plan.`);
+  const plan: WeekPlan = { weekStart, days, people, rule: otRuleOf(s), warnings, overtimeHours };
+  byWeek.set(weekStart, plan);
+  return plan;
+}
+
+export function dayPlan(s: Settings, day: number, date?: string): DayPlan {
+  return planWeek(s, date ? mondayOf(date) : BASE_WEEK).days[day];
+}
+
+/* ------------------------------------------------- suggested labor hours */
+
+export type HoursBudget = { days: (DayBudget & { lunch: DayBudget; dinner: DayBudget })[]; week: ReturnType<typeof weekBudget>; rate: number; laborPct: number; splh: number; excludeMgmt: boolean };
+
+/**
+ * Suggested hours for each day and the week: hours at labor % = sales x target / average rate, hours at
+ * SPLH = sales / SPLH target, the lower one suggested, compared with the built schedule. With manager and
+ * training left out (the default, like the live day view) it uses the day target, hourly staff's average
+ * rate and hourly hours; otherwise the all-in target and everyone.
+ */
+export function hoursBudget(s: Settings, plans: DayPlan[], excludeMgmt = s.budgetExcludeMgmt): HoursBudget {
+  const counted = (sh: Shift) => !sh.onCall && !(excludeMgmt && isExcluded(sh));
+  const all = plans.flatMap((p) => p.shifts.filter(counted));
+  const rate = blendedRate(all.map((sh) => ({ hours: shiftHours(sh), rate: sh.wage })), s.wages.server);
+  const t = { laborPct: excludeMgmt ? s.dayTargetPct : s.targetPct, splh: s.splhTarget };
+  const days = plans.map((p) => {
+    const { am, pm } = serviceParts(s, p.day);
+    const sh = p.shifts.filter(counted);
+    const salesIn = (lunch: boolean) => p.forecast.arrivals.reduce((a, g, h) => a + ((h < PM_START) === lunch ? salesFor(s, g, h) : 0), 0);
+    // Lunch hours = the AM crew's span; dinner = the rest of the day.
+    const lunchEnd = am ? am.end : pm ? pm.start : 0;
+    const hoursIn = (from: number, to: number) => sh.reduce((a, x) => a + shiftHours(x, from, to), 0);
+    const label = `${DAY_SHORT[p.day]}`;
+    const scheduled = sh.reduce((a, x) => a + shiftHours(x), 0);
+    return {
+      ...dayBudget({ label, sales: p.sales, rate, scheduled, closed: p.closed }, t),
+      lunch: dayBudget({ label: "Lunch", sales: salesIn(true), rate, scheduled: hoursIn(0, lunchEnd), closed: !am }, t),
+      dinner: dayBudget({ label: "Dinner", sales: salesIn(false), rate, scheduled: hoursIn(lunchEnd, CLOSE), closed: !pm }, t),
+    };
+  });
+  return { days, week: weekBudget(days), rate, laborPct: t.laborPct, splh: t.splh, excludeMgmt };
 }
 
 export type Rollup = { label: string; days: number; guests: number; sales: number; lines: LaborLines; gauchoHours: number };
@@ -391,10 +664,11 @@ const zeroLines = (): LaborLines => ({ hourly: 0, manager: 0, training: 0, total
  * A week (Mon-Sun) of scheduled labor. Manager and training are ALWAYS included here, as their own
  * lines, whatever the day-view toggle says. `override` swaps in one day's actual figures.
  */
-export function weekBreakdown(s: Settings, override?: { day: number; sales: number; guests: number; lines: LaborLines; gauchoHours?: number }): { days: Rollup[]; total: Rollup } {
+export function weekBreakdown(s: Settings, override?: { day: number; sales: number; guests: number; lines: LaborLines; gauchoHours?: number }, weekStart?: string): { days: Rollup[]; total: Rollup } {
+  const plan = planWeek(s, weekStart);
   const days: Rollup[] = DAYS.map((label, d) => {
-    if (override && override.day === d) return { label, days: 1, guests: override.guests, sales: override.sales, lines: override.lines, gauchoHours: override.gauchoHours ?? dayPlan(s, d).gauchoHours };
-    const p = dayPlan(s, d);
+    if (override && override.day === d) return { label, days: 1, guests: override.guests, sales: override.sales, lines: override.lines, gauchoHours: override.gauchoHours ?? plan.days[d].gauchoHours };
+    const p = plan.days[d];
     return { label, days: 1, guests: p.guests, sales: p.sales, lines: p.lines, gauchoHours: p.gauchoHours };
   });
   const total = days.reduce<Rollup>((t, r) => ({ label: "Week", days: t.days + 1, guests: t.guests + r.guests, sales: t.sales + r.sales, lines: addLines(t.lines, r.lines), gauchoHours: t.gauchoHours + r.gauchoHours }), { label: "Week", days: 0, guests: 0, sales: 0, lines: zeroLines(), gauchoHours: 0 });
@@ -413,7 +687,6 @@ export const daysInMonth = (month: string) => {
 
 /** A calendar month by week (weeks start Monday; the first and last may be partial), always all-in plus separate lines. */
 export function monthBreakdown(s: Settings, month: string): { weeks: Rollup[]; total: Rollup } {
-  const plans = DAYS.map((_, d) => dayPlan(s, d));
   const n = daysInMonth(month);
   const weeks: Rollup[] = [];
   let cur: Rollup | null = null;
@@ -424,7 +697,7 @@ export function monthBreakdown(s: Settings, month: string): { weeks: Rollup[]; t
       cur = { label: "", days: 0, guests: 0, sales: 0, lines: zeroLines(), gauchoHours: 0 };
       weeks.push(cur);
     }
-    const p = plans[wd];
+    const p = dayPlan(s, wd, iso);
     cur.days += 1;
     cur.guests += p.guests;
     cur.sales += p.sales;
@@ -480,5 +753,11 @@ export function sanitizeSettings(raw: unknown): Settings {
     primeTargetPct: num(r.primeTargetPct, d.primeTargetPct, 0.05, 1),
     paceMin: clampInt(num(r.paceMin, d.paceMin), 1, 60),
     paceMax: clampInt(num(r.paceMax, d.paceMax), 2, 80),
+    service: sanitizeService(r.service),
+    otState: stateRule(typeof r.otState === "string" ? r.otState : "").code,
+    stateMinWage: typeof r.stateMinWage === "number" && Number.isFinite(r.stateMinWage) && r.stateMinWage > 0 ? Math.min(100, r.stateMinWage) : null,
+    splhTarget: num(r.splhTarget, d.splhTarget, 5, 2000),
+    budgetExcludeMgmt: typeof r.budgetExcludeMgmt === "boolean" ? r.budgetExcludeMgmt : d.budgetExcludeMgmt,
+    guestOverrides: sanitizeOverrides(r.guestOverrides).slice(-400),
   };
 }
