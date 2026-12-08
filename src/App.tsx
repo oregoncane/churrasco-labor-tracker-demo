@@ -4,6 +4,9 @@ import { LocationCompare } from "./Locations";
 import { Breakdown, RulesPanel, ScheduleBuilder } from "./Planner";
 import { DEFAULT_SETTINGS, planWeek, sanitizeSettings, type Settings } from "./lib/churrasco";
 import { HoursBudgetCard, thisMonday } from "./ServicePanels";
+import { SchedulePanel, type ImportedSchedule } from "./SchedulePanel";
+import { CONCEPT_LABEL, CONCEPT_SCHEDULE_CSV, conceptSettings } from "./lib/concept";
+import { parseScheduleCsv } from "./lib/schedule-import";
 
 const KEY = "churrasco-labor-settings-v1";
 const LINKS = [
@@ -11,6 +14,16 @@ const LINKS = [
   ["Churrasco Meat Cost", "https://oregoncane.github.io/churrasco-meat-cost-demo/"],
   ["Food Cost Tracker", "https://oregoncane.github.io/food-cost-demo/"],
 ];
+
+const SCHED_KEY = "churrasco-labor-schedule-v1";
+function loadSchedule(): ImportedSchedule | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SCHED_KEY) ?? "null");
+    return raw && Array.isArray(raw.shifts) && raw.shifts.length ? { label: String(raw.label ?? "imported schedule"), shifts: raw.shifts } : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadSettings(): Settings {
   try {
@@ -24,6 +37,28 @@ function loadSettings(): Settings {
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [day, setDay] = useState(5); // Saturday
+  const [schedule, setSchedule] = useState<ImportedSchedule | null>(loadSchedule);
+  useEffect(() => {
+    try {
+      if (schedule) localStorage.setItem(SCHED_KEY, JSON.stringify(schedule));
+      else localStorage.removeItem(SCHED_KEY);
+    } catch {
+      /* private mode */
+    }
+  }, [schedule]);
+  const loadConcept = () => {
+    setSettings(conceptSettings());
+    setSchedule({ label: CONCEPT_LABEL, shifts: parseScheduleCsv(CONCEPT_SCHEDULE_CSV).shifts });
+  };
+  // A link ending in #/concept opens the demo with the sample concept loaded.
+  useEffect(() => {
+    if (window.location.hash === "#/concept") {
+      loadConcept();
+      history.replaceState(null, "", window.location.pathname + window.location.search + "#your-schedule");
+      setTimeout(() => document.getElementById("your-schedule")?.scrollIntoView(), 300);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(settings));
@@ -68,6 +103,7 @@ export default function App() {
             <a href="#hours-of-service" className={link}>Hours &amp; overtime &darr;</a>
             <a href="#builder" className={link}>Schedule Builder &darr;</a>
             <a href="#hours-budget" className={link}>Suggested hours &darr;</a>
+            <a href="#your-schedule" className={link}>Your schedule &darr;</a>
             <a href="#live" className={link}>Live shift &darr;</a>
             <a href="#breakdown" className={link}>Weekly &amp; monthly &darr;</a>
             <a href="#prime" className={link}>Labor per guest &darr;</a>
@@ -79,6 +115,7 @@ export default function App() {
         <RulesPanel settings={settings} onChange={setSettings} />
         <ScheduleBuilder settings={settings} onOpenDay={openDay} onChange={setSettings} />
         <HoursBudgetCard settings={settings} onChange={setSettings} plans={budgetPlans} />
+        <SchedulePanel settings={settings} schedule={schedule} onSchedule={setSchedule} onLoadConcept={loadConcept} onSettings={setSettings} />
         <div id="live" className="scroll-mt-4">
           <ChurrascoDemo key={`${day}-${JSON.stringify(settings)}`} settings={settings} day={day} onDay={setDay} />
         </div>

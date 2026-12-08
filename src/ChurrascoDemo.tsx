@@ -570,7 +570,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
           <Segmented<ChartView> label="Chart view" options={[{ value: "hourly", label: "By hour" }, { value: "cumulative", label: "Running total" }]} value={chartView} onChange={setChartView} />
         </div>
         <p className={hint}>
-          Sales = rodizio guests &times; {money(S.rodizioPrice)}{S.lunchPricing ? ` (${money(S.lunchPrice)} at lunch)` : ""}{S.addOnEnabled ? ` + ${money(S.addOnPerGuest)} bar & add-ons per guest` : ""}. Projected: {money(projEodSales)} vs {money(forecastEodSales)} forecast.
+          Sales = {C.fullShare(S.coverMix) < 1 ? `guests \u00d7 the cover mix (${money(C.avgCoverPrice(S, 8))} average food price)` : <>rodizio guests &times; {money(S.rodizioPrice)}</>}{S.lunchPricing ? ` (${money(S.lunchPrice)} at lunch)` : ""}{S.addOnEnabled ? ` + ${money(S.addOnPerGuest)} bar & add-ons per guest` : ""}. Projected: {money(projEodSales)} vs {money(forecastEodSales)} forecast.
         </p>
         <div className="grid gap-4 lg:grid-cols-2">
           <div>

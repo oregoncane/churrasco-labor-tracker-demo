@@ -110,9 +110,22 @@ export type Settings = {
   splhTarget: number;
   /** Suggested hours leave manager and training out (and use the day target), like the live day view. */
   budgetExcludeMgmt: boolean;
+  /** Share of guests who are not on a full rodizio (the rest are): child rodizio, comp child, light plates. */
+  coverMix: CoverMix;
+  /** Menu prices for the non-rodizio covers (same as the Churrasco Meat Cost demo). */
+  coverPrices: CoverPrices;
+  /** On: the Mon-Sun guest numbers are for the hours you ARE open (don't scale them down for closed hours). */
+  guestsForOpenHours: boolean;
   /** Manual guest adjustments by date and lunch (AM) / dinner (PM) / whole day: guests or a % bump. */
   guestOverrides: SalesOverride[];
 };
+
+export type CoverMix = { child: number; comp: number; lightPicanha: number; lightLamb: number };
+export type CoverPrices = { child: number; lightPicanha: number; lightLamb: number };
+export const NO_MIX: CoverMix = { child: 0, comp: 0, lightPicanha: 0, lightLamb: 0 };
+/** Churrasco Meat Cost demo menu: child = half of $69.95 rounded to cents, light picanha $46.95, light lamb $45.95. */
+export const DEFAULT_COVER_PRICES: CoverPrices = { child: 34.98, lightPicanha: 46.95, lightLamb: 45.95 };
+export const fullShare = (m: CoverMix) => Math.max(0, 1 - m.child - m.comp - m.lightPicanha - m.lightLamb);
 
 /* ------------------------------------------------------- hours of service */
 
@@ -156,6 +169,13 @@ export const dayCloseOf = (s: Pick<Settings, "service">, day: number) => {
   const { am, pm } = serviceParts(s, day);
   return pm?.end ?? am?.end ?? 0;
 };
+function sanitizeMix(raw: unknown): CoverMix {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Partial<CoverMix>;
+  const f = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0);
+  const m = { child: f(r.child), comp: f(r.comp), lightPicanha: f(r.lightPicanha), lightLamb: f(r.lightLamb) };
+  const t = m.child + m.comp + m.lightPicanha + m.lightLamb;
+  return t > 1 ? { child: m.child / t, comp: m.comp / t, lightPicanha: m.lightPicanha / t, lightLamb: m.lightLamb / t } : m;
+}
 function sanitizeService(raw: unknown): ServiceDay[] {
   const win = (x: unknown, [lo, hi]: ServiceWindow): ServiceWindow | null => {
     if (!Array.isArray(x) || x.length !== 2) return null;
@@ -225,6 +245,9 @@ export const DEFAULT_SETTINGS: Settings = {
   // ~$20.50/hr the labor % line works out to ~$157, so labor % binds by default and SPLH binds all-in.
   splhTarget: 150,
   budgetExcludeMgmt: true,
+  coverMix: { ...NO_MIX },
+  coverPrices: { ...DEFAULT_COVER_PRICES },
+  guestsForOpenHours: false,
   guestOverrides: [],
 };
 
@@ -295,7 +318,7 @@ export function dayForecast(s: Settings, day: number, date?: string): DayForecas
   const share = s.hourShare.map((x) => Math.max(0, x));
   const total = share.reduce((a, b) => a + b, 0);
   const openShare = share.reduce((a, x, h) => a + (isOpenHour(s, day, h) ? x : 0), 0);
-  const g = total > 0 ? Math.round(((s.guestsByDay[day] ?? 0) * openShare) / total) : 0;
+  const g = s.guestsForOpenHours ? Math.round(s.guestsByDay[day] ?? 0) : total > 0 ? Math.round(((s.guestsByDay[day] ?? 0) * openShare) / total) : 0;
   let arrivals = spread(g, share, (h) => isOpenHour(s, day, h));
   const part = (a: number[], am: boolean) => a.reduce((x, y, h) => x + ((h < PM_START) === am ? y : 0), 0);
   const base = { lunch: part(arrivals, true), dinner: part(arrivals, false) };
@@ -316,7 +339,14 @@ export function dayForecast(s: Settings, day: number, date?: string): DayForecas
 
 export const priceAt = (s: Settings, h: number) => (s.lunchPricing && isLunchHour(h) ? s.lunchPrice : s.rodizioPrice);
 /** Sales for `guests` in hour h: rodizio (lunch price if on) plus the bar/add-on average. */
-export const salesFor = (s: Settings, guests: number, h: number) => guests * (priceAt(s, h) + (s.addOnEnabled ? s.addOnPerGuest : 0));
+/** Average food price per guest in hour h across the cover mix (full rodizio, child, comp, light plates). */
+export const avgCoverPrice = (s: Settings, h: number) => {
+  const m = s.coverMix ?? NO_MIX;
+  const p = s.coverPrices ?? DEFAULT_COVER_PRICES;
+  return fullShare(m) * priceAt(s, h) + m.child * p.child + m.lightPicanha * p.lightPicanha + m.lightLamb * p.lightLamb;
+};
+/** Sales for `guests` in hour h: the cover mix's food price plus the bar/add-on average (comp children buy none). */
+export const salesFor = (s: Settings, guests: number, h: number) => guests * (avgCoverPrice(s, h) + (s.addOnEnabled ? s.addOnPerGuest * (1 - (s.coverMix?.comp ?? 0)) : 0));
 
 /* ------------------------------------------------------- staffing rules */
 
@@ -758,6 +788,13 @@ export function sanitizeSettings(raw: unknown): Settings {
     stateMinWage: typeof r.stateMinWage === "number" && Number.isFinite(r.stateMinWage) && r.stateMinWage > 0 ? Math.min(100, r.stateMinWage) : null,
     splhTarget: num(r.splhTarget, d.splhTarget, 5, 2000),
     budgetExcludeMgmt: typeof r.budgetExcludeMgmt === "boolean" ? r.budgetExcludeMgmt : d.budgetExcludeMgmt,
+    coverMix: sanitizeMix(r.coverMix),
+    coverPrices: {
+      child: num(r.coverPrices?.child, d.coverPrices.child, 0, 500),
+      lightPicanha: num(r.coverPrices?.lightPicanha, d.coverPrices.lightPicanha, 0, 500),
+      lightLamb: num(r.coverPrices?.lightLamb, d.coverPrices.lightLamb, 0, 500),
+    },
+    guestsForOpenHours: typeof r.guestsForOpenHours === "boolean" ? r.guestsForOpenHours : d.guestsForOpenHours,
     guestOverrides: sanitizeOverrides(r.guestOverrides).slice(-400),
   };
 }

@@ -122,6 +122,19 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
           <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={S.addOnEnabled} onChange={(e) => set("addOnEnabled", e.target.checked)} /> Count bar &amp; add-on sales</label>
           <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={S.lunchPricing} onChange={(e) => set("lunchPricing", e.target.checked)} /> Lunch pricing (11am–4pm)</label>
           {S.lunchPricing ? <div className="mt-2 max-w-[12rem]"><Num label="Lunch price" value={S.lunchPrice} onChange={(n) => set("lunchPrice", n)} step={0.05} prefix="$" /></div> : null}
+          <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800" id="cover-mix">
+            <div className="text-sm font-medium">Cover mix <span className="font-normal text-zinc-500">({Math.round(C.fullShare(S.coverMix) * 1000) / 10}% full rodizio)</span></div>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <Num label="Child rodizio %" value={Math.round(S.coverMix.child * 1000) / 10} onChange={(n) => set("coverMix", { ...S.coverMix, child: n / 100 })} step={0.5} max={100} suffix="%" />
+              <Num label="Comp child %" value={Math.round(S.coverMix.comp * 1000) / 10} onChange={(n) => set("coverMix", { ...S.coverMix, comp: n / 100 })} step={0.5} max={100} suffix="%" />
+              <Num label="Light picanha %" value={Math.round(S.coverMix.lightPicanha * 1000) / 10} onChange={(n) => set("coverMix", { ...S.coverMix, lightPicanha: n / 100 })} step={0.5} max={100} suffix="%" />
+              <Num label="Light lamb %" value={Math.round(S.coverMix.lightLamb * 1000) / 10} onChange={(n) => set("coverMix", { ...S.coverMix, lightLamb: n / 100 })} step={0.5} max={100} suffix="%" />
+              <Num label="Child price" value={S.coverPrices.child} onChange={(n) => set("coverPrices", { ...S.coverPrices, child: n })} step={0.05} prefix="$" />
+              <Num label="Light picanha price" value={S.coverPrices.lightPicanha} onChange={(n) => set("coverPrices", { ...S.coverPrices, lightPicanha: n })} step={0.05} prefix="$" />
+              <Num label="Light lamb price" value={S.coverPrices.lightLamb} onChange={(n) => set("coverPrices", { ...S.coverPrices, lightLamb: n })} step={0.05} prefix="$" />
+            </div>
+            <p className="mt-1 text-xs text-zinc-500">Average food price per guest {money2(C.avgCoverPrice(S, 8))}; comp children pay nothing and buy no bar or add-ons. Prices follow the Churrasco Meat Cost demo.</p>
+          </div>
         </Group>
 
         <Group title="Targets & shifts">
@@ -153,12 +166,16 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Group title={`Guest forecast, full lunch-and-dinner day (${count(week)} a week, about ${count((week * 365) / 7 / 12)} a month)`}>
+        <Group title={`Guest forecast, ${S.guestsForOpenHours ? "for the hours you are open" : "full lunch-and-dinner day"} (${count(week)} a week, about ${count((week * 365) / 7 / 12)} a month)`}>
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
             {C.DAY_SHORT.map((d, i) => (
               <Num key={d} label={d} value={S.guestsByDay[i]} step={5} onChange={(n) => set("guestsByDay", S.guestsByDay.map((x, j) => (j === i ? n : x)))} />
             ))}
           </div>
+          <label className="mt-3 flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" aria-label="Guest numbers are for the hours I am open" checked={S.guestsForOpenHours} onChange={(e) => set("guestsForOpenHours", e.target.checked)} />
+            <span><span className="font-medium">These are guests for the hours I&rsquo;m open</span><span className="block text-xs text-zinc-500">Off: the numbers are for a full 11am&ndash;10pm day and closing a service drops its guests. On: use them as-is (e.g. an average of 30 on a dinner-only Monday), spread across the open hours.</span></span>
+          </label>
         </Group>
         <Group title="Hourly wages (loaded)">
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">

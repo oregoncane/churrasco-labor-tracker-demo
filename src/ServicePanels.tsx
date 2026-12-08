@@ -63,7 +63,7 @@ export function HoursOfServiceGroup({ settings: S, onChange }: { settings: C.Set
     <fieldset className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700" id="hours-of-service">
       <legend className="px-1 text-sm font-semibold">Hours of service</legend>
       <p className="mb-2 text-sm text-zinc-600 dark:text-zinc-400">
-        Lunch runs inside 11am&ndash;4pm and dinner inside 4pm&ndash;10pm. Each crew comes in an hour before its service for setup (none when dinner follows lunch straight on). Closed hours get no guests and no shifts; the guest forecast below is for a full lunch-and-dinner day, so closing a service drops its guests.
+        Lunch runs inside 11am&ndash;4pm and dinner inside 4pm&ndash;10pm. Each crew comes in an hour before its service for setup (none when dinner follows lunch straight on). Closed hours get no guests and no shifts. The planner works in whole hours, so an 11:30 open or 9:30 close is entered as 11am or 10pm (rounded out). Unless you tick &ldquo;guests for the hours I&rsquo;m open&rdquo; in the guest forecast, those numbers are for a full lunch-and-dinner day, so closing a service drops its guests.
       </p>
       <div className="mb-2 flex flex-wrap gap-2">
         {PRESETS.map((p) => (
