@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as C from "./churrasco";
-import { CONCEPT_SCHEDULE_CSV, conceptSettings } from "./concept";
+import { CONCEPT_SCHEDULE_CSV, CONCEPT_SCHEDULE_CSV_ORIGINAL, conceptSettings, withConceptScheduleVariant } from "./concept";
 import { PROGRAM_RUNGS, compareProgram } from "./program-schedule";
 import { parseScheduleCsv, scheduleToCsv } from "./schedule-import";
 
@@ -42,8 +42,9 @@ describe("program schedule vs the imported concept schedule", () => {
     expect(c.program.allInLabor - c.program.staffLabor).toBeCloseTo(3744, 1);
   });
   it("your schedule's figures match the analysis (hourly hrs, labor $)", () => {
-    expect(c.yours.hourlyHours).toBeCloseTo(252.75, 2);
-    expect(c.yours.trainingHours).toBeCloseTo(10.25, 2);
+    expect(c.yours.hourlyHours).toBeCloseTo(257.75, 2); // 252.75 - 10.25 training + 5 host (Fri +1, Sat +1, Sun +3)
+    expect(c.yours.trainingHours).toBeCloseTo(0, 2);
+    expect(c.yours.allInPct).toBeLessThan(0.3); // your edited schedule is under 30% all-in on its own
     expect(c.yours.allInPct).toBeCloseTo(c.yours.allInLabor / c.sales, 6);
   });
   it("the program schedule meets the all-in target and is the first ladder rung that does (plus add-backs)", () => {
@@ -101,5 +102,30 @@ describe("program schedule vs the imported concept schedule", () => {
     expect(hard.meetsTarget).toBe(false);
     expect(hard.chosenIndex).toBe(PROGRAM_RUNGS.length - 1);
     expect(hard.program.allInPct).toBeGreaterThan(0.2);
+  });
+});
+
+describe("concept schedule variants: edited (no training, 3-hour weekend host) vs previous", () => {
+  it("the program schedules the same 5-8pm weekend dinner host and no trainees", () => {
+    const c = compareProgram(S, shifts);
+    const plan = C.planWeek(c.settings, WEEK);
+    for (const d of [0, 1, 2, 3]) expect(plan.days[d].shifts.some((x) => x.position === "host" && !x.onCall)).toBe(false);
+    for (const d of [4, 5, 6]) {
+      const hosts = plan.days[d].shifts.filter((x) => x.position === "host" && !x.onCall);
+      expect(hosts.map((x) => [x.start, x.end])).toEqual([[7, 10]]);
+    }
+    expect(plan.days.flatMap((d) => d.shifts).some((x) => x.training)).toBe(false);
+    expect(c.savings.labor).toBeCloseTo(191.75, 1);
+  });
+  it("the rules' weekend host is not doubled by the required host", () => {
+    const rules = C.planWeek(S, WEEK);
+    const fri = rules.days[4].shifts.filter((x) => x.position === "host" && !x.onCall);
+    expect(fri.map((x) => [x.start, x.end])).toEqual([[1.5, 4], [6, 11.5]]);
+  });
+  it("the previous scenario is still reachable and reproduces the earlier savings", () => {
+    const O = withConceptScheduleVariant(S, "original");
+    const c = compareProgram(O, parseScheduleCsv(CONCEPT_SCHEDULE_CSV_ORIGINAL).shifts);
+    expect(c.yours.staffHours).toBeCloseTo(263, 2);
+    expect(c.savings.labor).toBeCloseTo(38.6, 1);
   });
 });

@@ -721,9 +721,41 @@ export function buildDaySchedule(s: Settings, day: number, date?: string): Shift
     out.push({ id: "trainee1", name: "Trainee gaucho", position: "gaucho", dept: "gauchos", wage: s.traineeWage, start: pmSpan.start, end: pmSpan.end, training: true });
   }
   applyRequiredShifts(s, day, out, add);
+  mergeOverlappingHosts(out);
     out.push({ id: "oncall-gaucho", name: "Gaucho (on call)", position: "gaucho", dept: "gauchos", wage: s.wages.gaucho, start: close, end: close, onCall: true });
   out.push({ id: "oncall-server", name: "Server (on call)", position: "server", dept: "foh", wage: s.wages.server, start: close, end: close, onCall: true });
   return out;
+}
+
+/**
+ * One host at a time: a required host shift (e.g. the weekend 5-8pm dinner host) and a host the rules ask for
+ * that overlap or touch are the same person, so they become one shift spanning both. Without this the minimum
+ * shift length keeps the rules' host on through the required host's window and the hours are counted twice.
+ */
+function mergeOverlappingHosts(out: Shift[]) {
+  const hosts = out.filter((x) => x.position === "host" && !x.onCall && !x.training).sort((a, b) => a.start - b.start || a.end - b.end);
+  if (hosts.length < 2) return;
+  const drop = new Set<Shift>();
+  let cur = hosts[0];
+  let curReq = !!cur.required;
+  for (const h of hosts.slice(1)) {
+    // Only a required host is folded into another host; two hosts the rules ask for (e.g. lunch and dinner) stay separate.
+    if (h.start <= cur.end + 1e-9 && (h.required || curReq)) {
+      // The merged shift is "required" only while it is exactly the required host's window; once a rules host extends it,
+      // it is that host (which covers the required window).
+      const exactReq = (curReq && Math.abs(cur.start - h.start) < 1e-9 && cur.end >= h.end - 1e-9) || (!!h.required && Math.abs(h.start - cur.start) < 1e-9 && h.end >= cur.end - 1e-9);
+      cur.start = Math.min(cur.start, h.start);
+      cur.end = Math.max(cur.end, h.end);
+      curReq = exactReq;
+      if (curReq) cur.required = true;
+      else delete cur.required;
+      drop.add(h);
+    } else {
+      cur = h;
+      curReq = !!h.required;
+    }
+  }
+  if (drop.size) for (let i = out.length - 1; i >= 0; i--) if (drop.has(out[i])) out.splice(i, 1);
 }
 
 /**

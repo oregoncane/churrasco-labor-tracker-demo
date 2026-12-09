@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as C from "./churrasco";
-import { CONCEPT_SCHEDULE_CSV, conceptSettings, withConceptScenario } from "./concept";
+import { CONCEPT_SCHEDULE_CSV, CONCEPT_SCHEDULE_CSV_ORIGINAL, conceptScheduleVariantOf, conceptSettings, withConceptScheduleVariant, withConceptScenario, CONCEPT_SCHEDULE_LABELS } from "./concept";
 import { analyzeSchedule } from "./schedule-compare";
 import { mapPosition, parseScheduleCsv, parseTime, scheduleToCsv } from "./schedule-import";
 
@@ -42,10 +42,24 @@ describe("schedule import", () => {
 describe("the sample concept", () => {
   const S = conceptSettings();
   const r = parseScheduleCsv(CONCEPT_SCHEDULE_CSV);
+  const orig = parseScheduleCsv(CONCEPT_SCHEDULE_CSV_ORIGINAL);
   it("imports every shift with no errors", () => {
     expect(r.errors).toEqual([]);
     expect(r.warnings).toEqual([]);
-    expect(r.shifts).toHaveLength(74);
+    expect(orig.shifts).toHaveLength(74);
+    expect(r.shifts).toHaveLength(72); // 3 training shifts out, 1 Sunday host in
+    expect(r.shifts.some((x) => x.training)).toBe(false);
+  });
+  it("the edited concept schedule: no training, a 3-hour host 5-8pm on Fri, Sat and Sun dinner", () => {
+    const hosts = r.shifts.filter((x) => x.position === "host").map((x) => [x.date, x.start / 60, x.end / 60]);
+    expect(hosts).toEqual([["2026-12-11", 17, 20], ["2026-12-12", 17, 20], ["2026-12-13", 17, 20]]);
+    expect(orig.shifts.filter((x) => x.training)).toHaveLength(3);
+    const O = withConceptScheduleVariant(S, "original");
+    expect(O.requiredShifts.some((x) => x.position === "host")).toBe(false);
+    expect(withConceptScheduleVariant(O, "edited").requiredShifts.some((x) => x.id === "req-host-we")).toBe(true);
+    expect(conceptScheduleVariantOf(CONCEPT_SCHEDULE_LABELS.original)).toBe("original");
+    expect(conceptScheduleVariantOf(CONCEPT_SCHEDULE_LABELS.edited)).toBe("edited");
+    expect(conceptScheduleVariantOf("my upload.csv")).toBeNull();
   });
   it("hours of service, guests and cover mix are as given", () => {
     const w = C.planWeek(S, "2026-12-07");
@@ -63,8 +77,8 @@ describe("the sample concept", () => {
     // Average food price: 90% x 69.95 + 5% x 34.98 + 2% x 0 + 2% x 46.95 + 1% x 45.95.
     expect(C.avgCoverPrice(M, 8)).toBeCloseTo(0.9 * 69.95 + 0.05 * 34.98 + 0.02 * 46.95 + 0.01 * 45.95, 6);
   });
-  it("scheduled hours match the day totals printed on the schedule", () => {
-    const a = analyzeSchedule(S, r.shifts);
+  it("scheduled hours match the day totals printed on the schedule (original import)", () => {
+    const a = analyzeSchedule(withConceptScheduleVariant(S, "original"), orig.shifts);
     expect(a.weekStart).toBe("2026-12-07");
     const printed = [31.75, 33, 32.5, 41.25, 76.5, 92.25, 59.75];
     a.days.forEach((d, i) => expect(d.hourlyHours + d.mgmtHours + d.trainingHours).toBeCloseTo(printed[i], 2));

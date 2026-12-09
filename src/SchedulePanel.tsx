@@ -7,6 +7,7 @@ import * as C from "./lib/churrasco";
 import { analyzeSchedule, type DayAnalysis, type PositionDay } from "./lib/schedule-compare";
 import { parseScheduleCsv, SCHEDULE_TEMPLATE_CSV, scheduleToCsv, type ImportedShift } from "./lib/schedule-import";
 import { ProgramSavings } from "./ProgramSavings";
+import { CONCEPT_SCHEDULE_LABELS, conceptScheduleCsv, conceptScheduleVariantOf, withConceptScheduleVariant, type ConceptScheduleVariant } from "./lib/concept";
 import { btn, btnPrimary, btnSm, card, field, hoursLabel, money, pct } from "./ui";
 
 export type ImportedSchedule = { shifts: ImportedShift[]; label: string };
@@ -32,6 +33,10 @@ const tone = {
   none: "",
 };
 const Badge = ({ kind, children }: { kind: keyof typeof tone; children: React.ReactNode }) => <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${tone[kind]}`}>{children}</span>;
+const SCHEDULE_VARIANTS: [ConceptScheduleVariant, string][] = [
+  ["edited", "No training, 3-hour weekend host 5-8pm"],
+  ["original", "Previous: with training, 2-hour Fri/Sat host"],
+];
 const varBadge = (d: DayAnalysis["budget"]) =>
   d.status === "closed" || d.status === "none" ? "\u2014" : <Badge kind={d.status === "over" ? "over" : d.status === "under" ? "under" : "ok"}>{d.status === "ok" ? "on budget" : `${hoursLabel(Math.abs(d.variance ?? 0))} ${d.status}`}</Badge>;
 
@@ -46,8 +51,9 @@ function Cell({ p }: { p: PositionDay }) {
   );
 }
 
-export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept, onSettings }: { settings: C.Settings; schedule: ImportedSchedule | null; onSchedule: (s: ImportedSchedule | null) => void; onLoadConcept: () => void; onSettings: (s: C.Settings) => void }) {
+export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept, onSettings }: { settings: C.Settings; schedule: ImportedSchedule | null; onSchedule: (s: ImportedSchedule | null) => void; onLoadConcept: (variant?: ConceptScheduleVariant) => void; onSettings: (s: C.Settings) => void }) {
   const [paste, setPaste] = useState("");
+  const conceptVariant = conceptScheduleVariantOf(schedule?.label);
   const [msg, setMsg] = useState<{ errors: string[]; warnings: string[]; ok?: string } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const a = useMemo(() => (schedule ? analyzeSchedule(S, schedule.shifts) : null), [S, schedule]);
@@ -75,7 +81,7 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
         Import a week of real shifts (employee, position, date, start, end, optional wage) and test it against your hours of service, guest forecast and cover mix above. Nothing leaves this browser. Positions are matched by name; Line Cook lands in the kitchen cook slot, trainees are flagged as training, managers as management.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button className={btnPrimary} onClick={onLoadConcept}>Load sample concept</button>
+        <button className={btnPrimary} onClick={() => onLoadConcept("edited")}>Load sample concept</button>
         <button className={btn} onClick={() => file.current?.click()}>Upload CSV</button>
         <input ref={file} type="file" accept=".csv,text/csv,text/plain" aria-label="Upload schedule CSV" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; if (f) load(await f.text(), f.name); e.target.value = ""; }} />
         <button className={btn} onClick={() => download("schedule-template.csv", SCHEDULE_TEMPLATE_CSV)}>Download CSV template</button>
@@ -83,6 +89,14 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
         {a ? <button className={btn} onClick={exportAnalysis}>Download analysis CSV</button> : null}
         {schedule ? <button className={btnSm} onClick={() => { onSchedule(null); setMsg(null); }}>Clear</button> : null}
       </div>
+      {conceptVariant ? (
+        <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="Concept schedule variant">
+          <span className="mr-1 text-xs text-zinc-500">Concept schedule:</span>
+          {SCHEDULE_VARIANTS.map(([id, label]) => (
+            <button key={id} type="button" className={`${btnSm} ${conceptVariant === id ? "ring-2 ring-emerald-500" : ""}`} onClick={() => { onSchedule({ label: CONCEPT_SCHEDULE_LABELS[id], shifts: parseScheduleCsv(conceptScheduleCsv(id)).shifts }); onSettings(withConceptScheduleVariant(S, id)); }}>{label}</button>
+          ))}
+        </div>
+      ) : null}
       <details className="mt-3">
         <summary className="cursor-pointer text-sm font-medium">Paste a schedule instead</summary>
         <textarea aria-label="Paste schedule CSV" className={`${field} mt-2 h-28 font-mono text-xs`} placeholder={SCHEDULE_TEMPLATE_CSV} value={paste} onChange={(e) => setPaste(e.target.value)} />

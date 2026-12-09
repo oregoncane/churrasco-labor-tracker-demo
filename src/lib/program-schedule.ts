@@ -236,7 +236,8 @@ export function compareProgram(S: C.Settings, imported: ImportedShift[], weekSta
     const where = dayList(p.byDay, 1);
     changes.push(`${p.label}: added ${hrs(p.deltaHours)} (${money0(p.deltaLabor)}) a week${where ? ` - ${where} hrs` : ""}.`);
   }
-  const applied = PROGRAM_RUNGS.slice(1, chosenIndex + 1).map((r) => r.label.toLowerCase());
+  const hasReqHost = (S.requiredShifts ?? []).some((r) => r.position === "host" && !r.openingServer);
+  const applied = PROGRAM_RUNGS.slice(1, chosenIndex + 1).map((r) => (r.id === "extras" && hasReqHost ? "no trainee, rules' weekend host or busser (the required weekend dinner host stays)" : r.label.toLowerCase()));
   const notes: string[] = [
     `Managers are ${salaried ? "salaried" : "paid their usual rate"}: ${money0(managerLabor)} a week in both schedules (${r1((managerLabor / Math.max(1, sales)) * 100)}% of sales), spread over the days by your manager hours, and the hours are not changed.`,
     `Program schedule = hours of service, required shifts, a server at every service open, the guest curve (dinner peak 5-7pm) and the lunch/dinner split, staffed from the tracker's rules${applied.length ? ` with these relaxations: ${applied.join("; ")}` : " as written"}${addBacks.length ? `; then, with the headroom under the target, ${addBacks.join(", ")}` : ""}.`,
@@ -246,7 +247,8 @@ export function compareProgram(S: C.Settings, imported: ImportedShift[], weekSta
   // What drives the floor.
   const progShifts = pr.plan.days.flatMap((pd) => pd.shifts.filter((s) => !s.onCall && !s.mgmt));
   const sumBy = (f: (s: C.Shift) => boolean) => ({ h: progShifts.filter(f).reduce((a, s) => a + shiftHours(s), 0), c: progShifts.filter(f).reduce((a, s) => a + shiftCost(s, C.NO_OT), 0) });
-  const req = sumBy((s) => !!s.required);
+  const req = sumBy((s) => !!s.required && s.position !== "host");
+  const reqHost = sumBy((s) => !!s.required && s.position === "host");
   const dish = sumBy((s) => s.position === "dish" && !s.required);
   const salad = sumBy((s) => s.position === "salad" && !s.required);
   const floorPeople = sumBy((s) => (s.position === "gaucho" || s.position === "server") && !s.required);
@@ -255,7 +257,7 @@ export function compareProgram(S: C.Settings, imported: ImportedShift[], weekSta
   const room = sales * target - managerLabor;
   const drivers: string[] = [
     `Weekly sales ${money0(sales)}; ${r1(target * 100)}% all-in is ${money0(sales * target)}. Salaried managers take ${money0(managerLabor)} (${pctOf(managerLabor)}), leaving ${money0(room)} for every hourly dollar.`,
-    `Fixed before any guest-driven staffing: required prep shifts ${hrs(req.h)} / ${money0(req.c)} (${pctOf(req.c)}), dishwasher ${hrs(dish.h)} / ${money0(dish.c)}, salad cook at dinner ${hrs(salad.h)} / ${money0(salad.c)}.`,
+    `Fixed before any guest-driven staffing: required prep shifts ${hrs(req.h)} / ${money0(req.c)} (${pctOf(req.c)}),${reqHost.h > 0 ? ` required weekend dinner host ${hrs(reqHost.h)} / ${money0(reqHost.c)},` : ""} dishwasher ${hrs(dish.h)} / ${money0(dish.c)}, salad cook at dinner ${hrs(salad.h)} / ${money0(salad.c)}.`,
     `Gauchos and servers on the floor (not required shifts): ${hrs(floorPeople.h)} / ${money0(floorPeople.c)} in the program schedule.`,
   ];
   // Weeknights (Mon-Thu) on their own: managers' pay plus the required prep shifts, as a share of those nights' sales.

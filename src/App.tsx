@@ -5,7 +5,7 @@ import { Breakdown, RulesPanel, ScheduleBuilder } from "./Planner";
 import { DEFAULT_SETTINGS, planWeek, sanitizeSettings, type Settings } from "./lib/churrasco";
 import { HoursBudgetCard, thisMonday } from "./ServicePanels";
 import { SchedulePanel, type ImportedSchedule } from "./SchedulePanel";
-import { CONCEPT_LABEL, CONCEPT_SCHEDULE_CSV, conceptSettings } from "./lib/concept";
+import { CONCEPT_SCHEDULE_LABELS, conceptScheduleCsv, conceptSettings, withConceptScheduleVariant, type ConceptScheduleVariant } from "./lib/concept";
 import { parseScheduleCsv } from "./lib/schedule-import";
 
 const KEY = "churrasco-labor-settings-v1";
@@ -46,9 +46,11 @@ export default function App() {
       /* private mode */
     }
   }, [schedule]);
-  const loadConcept = () => {
-    setSettings(conceptSettings());
-    setSchedule({ label: CONCEPT_LABEL, shifts: parseScheduleCsv(CONCEPT_SCHEDULE_CSV).shifts });
+  // The sample concept: by default the edited schedule (no training, 3-hour weekend host 5-8pm); "original" is the
+  // previous imported schedule with its training shifts and 2-hour Fri/Sat host.
+  const loadConcept = (variant: ConceptScheduleVariant = "edited") => {
+    setSettings(withConceptScheduleVariant(conceptSettings(), variant));
+    setSchedule({ label: CONCEPT_SCHEDULE_LABELS[variant], shifts: parseScheduleCsv(conceptScheduleCsv(variant)).shifts });
   };
   // A link ending in #/concept opens the demo with the sample concept loaded.
   useEffect(() => {
