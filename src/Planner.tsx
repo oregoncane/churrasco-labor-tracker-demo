@@ -152,7 +152,7 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
         <OvertimeGroup settings={S} onChange={onChange} />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+      <div className="mt-4 grid gap-4 lg:grid-cols-1">
         <RequiredShiftsGroup settings={S} onChange={onChange} />
         <HourlyCurveGroup settings={S} onChange={onChange} />
       </div>

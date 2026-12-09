@@ -25,7 +25,7 @@ export function RequiredShiftsGroup({ settings: S, onChange }: { settings: C.Set
   const addRow = () => set({ requiredShifts: [...rows, { id: `req-${Date.now().toString(36)}`, position: "salad", days: C.DAYS.map(() => true), start: 1, end: 6 }] });
   const hasOpeningServer = rows.some((r) => r.openingServer);
   return (
-    <fieldset className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700" id="required-shifts">
+    <fieldset className="min-w-0 rounded-xl border border-zinc-200 p-3 dark:border-zinc-700" id="required-shifts">
       <legend className="px-1 text-sm font-semibold">Required shifts</legend>
       <p className="mb-2 text-sm text-zinc-600 dark:text-zinc-400">
         Fixed shifts the builder always schedules and counts in labor and the hours budget (prep cooks, setup gauchos), even outside the 10am&ndash;10pm grid. &ldquo;Server at every service open&rdquo; puts a server on at each lunch and dinner open time, for the server minimum shift ({S.minShiftHours} hrs) or until that service closes if sooner, and only when no other server is already on then.
@@ -93,7 +93,7 @@ export function HourlyCurveGroup({ settings: S, onChange }: { settings: C.Settin
   const pctOf = (x: number) => Math.round((Math.max(0, x) / total) * 1000) / 10;
   const max = Math.max(...S.hourShare, 0.0001);
   return (
-    <fieldset className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700" id="hourly-curve">
+    <fieldset className="min-w-0 rounded-xl border border-zinc-200 p-3 dark:border-zinc-700" id="hourly-curve">
       <legend className="px-1 text-sm font-semibold">Hourly guest curve</legend>
       <p className="mb-2 text-sm text-zinc-600 dark:text-zinc-400">
         Share of the day&rsquo;s guests arriving in each hour (normalized to 100%). Closed hours get none. Guests in the room (arrivals plus those still dining, {S.dwellMinutes} min stay) drive the gaucho and server staffing.
