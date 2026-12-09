@@ -82,12 +82,15 @@ describe("the sample concept", () => {
     expect(mgr).toHaveLength(2);
     expect(mgr.every((p) => p.hours === 52 && p.overtime === 12)).toBe(true);
   });
-  it("suggests the lower of labor % and SPLH, compares, and checks positions against the rules", () => {
+  it("suggests the lower of all-in labor % and labor hrs per guest, compares, and checks positions against the rules", () => {
     const a = analyzeSchedule(S, r.shifts);
+    expect(a.targets.excludeMgmt).toBe(false);
+    expect(a.targets.productivity).toBe("hpg");
     for (const d of a.days) {
-      expect(d.budget.suggested).toBeCloseTo(Math.min(d.budget.byPct, d.budget.bySplh), 1);
-      expect(d.budget.scheduled).toBeCloseTo(d.hourlyHours, 0);
-      expect(d.laborPct).toBeCloseTo(d.hourlyLabor / d.sales, 3);
+      expect(d.budget.suggested).toBeCloseTo(Math.min(d.budget.byPct, d.budget.byHpg ?? Infinity), 1);
+      expect(d.budget.byHpg).toBeCloseTo(d.guests * 0.6, 1);
+      expect(d.budget.scheduled).toBeCloseTo(d.totalHours, 0);
+      expect(d.laborPct).toBeCloseTo(d.totalLabor / d.sales, 3);
     }
     expect(a.week.budget.status).toBe("over");
     // Wednesday has no dishwasher on the schedule.

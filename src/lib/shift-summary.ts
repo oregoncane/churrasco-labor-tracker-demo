@@ -249,28 +249,53 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 export const worksAt = (s: Span, h: number) => h >= s.start && h < s.end;
+/** Hours of a shift inside grid hour h (the bucket [h, h+1)); 0..1. */
+export const overlapHour = (s: Span, h: number) => Math.max(0, Math.min(s.end, h + 1) - Math.max(s.start, h));
 
 /** Cost of one hour of a shift: time-and-a-half once the shift already has `otAfter` hours in the day. */
 /** Per-shift overtime marks (hours into the shift); see SnapshotShift.otAt. */
 export type OtMarks = { otAt?: number | null; dtAt?: number | null };
 
-/** Cost of one hour of a shift: double time from `dtAt`, time-and-a-half from `otAt` (else `otAfter`) hours in. */
+/** Pay multiplier for time that is `k` hours into the shift: 2x from `dtAt`, 1.5x from `otAt` (else `otAfter`). */
+function multiplierAt(s: OtMarks, k: number, otAfter: number): number {
+  if (s.dtAt !== undefined && s.dtAt !== null && k >= s.dtAt) return 2;
+  return k >= (s.otAt ?? otAfter) ? 1.5 : 1;
+}
+
+/** Points (hours into the shift) where the pay multiplier can change. */
+function otBreaks(s: OtMarks, otAfter: number): number[] {
+  return [s.otAt ?? otAfter, s.dtAt ?? Infinity].filter((x) => Number.isFinite(x));
+}
+
+/**
+ * Cost of grid hour h (the bucket [h, h+1)) of a shift, prorated for shifts that start or end mid-hour
+ * (e.g. a 9:30pm close) and split where overtime starts.
+ */
 export function hourCost(s: Span & { wage: number } & OtMarks, h: number, otAfter = 8): number {
-  if (!worksAt(s, h)) return 0;
-  const k = h - s.start;
-  if (s.dtAt !== undefined && s.dtAt !== null && k >= s.dtAt) return s.wage * 2;
-  return k >= (s.otAt ?? otAfter) ? s.wage * 1.5 : s.wage;
+  return spanCost(s, h, h + 1, otAfter);
+}
+
+/** Cost of the part of a shift inside [from, to) (grid hours), handling mid-hour edges and overtime marks. */
+export function spanCost(s: Span & { wage: number } & OtMarks, from: number, to: number, otAfter = 8): number {
+  const a = Math.max(s.start, from);
+  const b = Math.min(s.end, to);
+  if (!(b > a)) return 0;
+  const pts = [a, b, ...otBreaks(s, otAfter).map((k) => s.start + k)].filter((x) => x >= a && x <= b).sort((x, y) => x - y);
+  let c = 0;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const mid = (pts[i] + pts[i + 1]) / 2;
+    c += (pts[i + 1] - pts[i]) * s.wage * multiplierAt(s, mid - s.start, otAfter);
+  }
+  return c;
 }
 
 export const isOtHour = (s: Span & OtMarks, h: number, otAfter = 8) => worksAt(s, h) && h - s.start >= (s.otAt ?? otAfter);
 
-export function shiftCost(s: Span & { wage: number } & OtMarks, otAfter = 8, from = 0, to = Infinity): number {
-  let c = 0;
-  for (let h = Math.max(s.start, from); h < Math.min(s.end, to); h++) c += hourCost(s, h, otAfter);
-  return c;
+export function shiftCost(s: Span & { wage: number } & OtMarks, otAfter = 8, from = -Infinity, to = Infinity): number {
+  return spanCost(s, from, to, otAfter);
 }
 
-export const shiftHours = (s: Span, from = 0, to = Infinity) => Math.max(0, Math.min(s.end, to) - Math.max(s.start, from));
+export const shiftHours = (s: Span, from = -Infinity, to = Infinity) => Math.max(0, Math.min(s.end, to) - Math.max(s.start, from));
 
 /**
  * Replay send-home / call-in on the schedule. Send home at h: the shift ends at h. Call in at h: the
@@ -317,8 +342,8 @@ export function buildShiftSummary(snap: ShiftSnapshot): ShiftSummary {
     actualGuests: h.forecastGuests === undefined ? undefined : i < now ? h.actualGuests ?? 0 : null,
     schedLabor: sum(snap.shifts.map((s) => hourCost(sched(s), i, ot))),
     actualLabor: sum(snap.shifts.map((s) => hourCost(actual(s), i, ot))),
-    schedHours: snap.shifts.filter((s) => worksAt(sched(s), i)).length,
-    actualHours: snap.shifts.filter((s) => worksAt(actual(s), i)).length,
+    schedHours: sum(snap.shifts.map((s) => overlapHour(sched(s), i))),
+    actualHours: sum(snap.shifts.map((s) => overlapHour(actual(s), i))),
   }));
 
   const actualToDate = sum(hours.slice(0, now).map((h) => h.actualSales ?? 0));

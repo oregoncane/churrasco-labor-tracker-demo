@@ -3,6 +3,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import * as C from "./lib/churrasco";
 import { btn, btnSm, card, DataTable, field, hoursLabel, money, pct, Segmented } from "./ui";
 import { GuestAdjustments, HoursOfServiceGroup, OvertimeGroup, thisMonday } from "./ServicePanels";
+import { HourlyCurveGroup, RequiredShiftsGroup } from "./RequiredShifts";
 
 const fieldLabel = "mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400";
 const hint = "mt-1 text-sm text-zinc-600 dark:text-zinc-400";
@@ -151,6 +152,11 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
         <OvertimeGroup settings={S} onChange={onChange} />
       </div>
 
+      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+        <RequiredShiftsGroup settings={S} onChange={onChange} />
+        <HourlyCurveGroup settings={S} onChange={onChange} />
+      </div>
+
       <div className="mt-4">
         <Group title="Prime cost & passador pace">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -253,11 +259,11 @@ export function ScheduleBuilder({ settings: S, onOpenDay, onChange }: { settings
           </div>
           {p.shifts.filter((s) => !s.onCall).map((s) => (
             <div key={s.id} className="grid grid-cols-[10rem_repeat(12,minmax(0,1fr))] items-center py-0.5 text-sm">
-              <div className="truncate pr-2">{s.name}{s.training ? <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">training</span> : null}</div>
+              <div className="truncate pr-2">{s.name}{s.training ? <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">training</span> : null}{s.required ? <span className="ml-1 rounded bg-violet-100 px-1 text-[10px] text-violet-800 dark:bg-violet-950 dark:text-violet-300">required</span> : null}{s.start < 0 ? <span className="ml-1 text-[10px] text-zinc-500">from {C.hourName(s.start)}</span> : null}</div>
               <div className="relative col-span-12 h-5">
                 <div
                   className={`absolute top-0 h-5 rounded ${s.training ? "bg-amber-400/80" : s.mgmt ? "bg-zinc-400 dark:bg-zinc-500" : s.dept === "gauchos" ? "bg-red-700/80" : s.dept === "foh" ? "bg-emerald-600/80" : "bg-sky-600/80"}`}
-                  style={{ left: `${(s.start / C.CLOSE) * 100}%`, width: `${((s.end - s.start) / C.CLOSE) * 100}%` }}
+                  style={{ left: `${(Math.max(0, s.start) / C.CLOSE) * 100}%`, width: `${((Math.min(C.CLOSE, s.end) - Math.max(0, s.start)) / C.CLOSE) * 100}%` }}
                   title={`${s.name}: ${C.hourName(s.start)}\u2013${C.hourName(s.end)}`}
                 />
               </div>

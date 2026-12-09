@@ -5,7 +5,7 @@
  * about 4,000-6,000 guests a month).
  */
 import { hourCost, shiftCost, shiftHours, worksAt, type Span } from "./shift-summary";
-import { blendedRate, dayBudget, weekBudget, type DayBudget } from "./labor-budget";
+import { blendedRate, dayBudget, weekBudget, type DayBudget, type ProductivityTarget } from "./labor-budget";
 import { dailyCap, otStartsAt, ruleNote, stateRule, weekPay, wouldCauseOvertime, type DayHours, type OtPolicy } from "./overtime";
 import { applyOverrides, sanitizeOverrides, type SalesOverride } from "./sales-overrides";
 
@@ -15,10 +15,20 @@ import { applyOverrides, sanitizeOverrides, type SalesOverride } from "./sales-o
 export const HOUR_LABELS = ["10am", "11am", "12pm", "1pm", "2pm", "3pm", "4pm", "5pm", "6pm", "7pm", "8pm", "9pm"];
 export const CLOSE = HOUR_LABELS.length; // 12 = 10pm
 export const CLOSE_LABEL = "10pm";
+/** Earliest grid hour a shift can start: 6am (-4 on the 10am grid). */
+export const GRID_MIN = -4;
 export const SETUP_HOURS = 1;
 /** Index of 4pm: lunch is 11am-3:59pm, dinner from 4pm. Also the AM/PM handoff. */
 export const PM_START = 6;
-export const hourName = (h: number) => (h >= CLOSE ? CLOSE_LABEL : HOUR_LABELS[h]);
+/** Grid index -> clock label, including quarter hours: 0 = 10am, 1.5 = 11:30am, 11.5 = 9:30pm, 12 = 10pm. */
+export const hourName = (h: number) => {
+  if (Number.isInteger(h) && h >= 0) return h >= CLOSE ? CLOSE_LABEL : HOUR_LABELS[h];
+  const clock = 10 + h;
+  let hh = Math.floor(clock + 1e-9);
+  let mm = Math.round((clock - hh) * 60);
+  if (mm === 60) { hh += 1; mm = 0; }
+  return `${hh % 12 === 0 ? 12 : hh % 12}${mm ? ":" + String(mm).padStart(2, "0") : ""}${hh < 12 || hh === 24 ? "am" : "pm"}`;
+};
 export const isLunchHour = (h: number) => h >= SETUP_HOURS && h < PM_START;
 
 export const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -110,6 +120,10 @@ export type Settings = {
   splhTarget: number;
   /** Suggested hours leave manager and training out (and use the day target), like the live day view. */
   budgetExcludeMgmt: boolean;
+  /** Labor hours per guest target for the suggested-hours budget. */
+  hoursPerGuestTarget: number;
+  /** Which productivity target sits next to labor %: SPLH, labor hours per guest, or both. */
+  productivityTarget: ProductivityTarget;
   /** Share of guests who are not on a full rodizio (the rest are): child rodizio, comp child, light plates. */
   coverMix: CoverMix;
   /** Menu prices for the non-rodizio covers (same as the Churrasco Meat Cost demo). */
@@ -118,6 +132,24 @@ export type Settings = {
   guestsForOpenHours: boolean;
   /** Manual guest adjustments by date and lunch (AM) / dinner (PM) / whole day: guests or a % bump. */
   guestOverrides: SalesOverride[];
+  /**
+   * Required (fixed) shifts the builder always includes, e.g. a prep cook 11am-4pm. Grid hours (0 = 10am;
+   * -1 = 9am). `days` is Monday first. `openingServer` marks the "a server at every service open" rule.
+   */
+  requiredShifts: RequiredShift[];
+  /** Opening manager start per weekday (Monday first), grid hours; null = the crew's setup hour. */
+  managerStart: (number | null)[];
+};
+
+export type RequiredShift = {
+  id: string;
+  position: PositionId;
+  days: boolean[];
+  start: number;
+  end: number;
+  /** Added by the "server at every service open" rule (follows the hours of service). */
+  openingServer?: boolean;
+  label?: string;
 };
 
 export type CoverMix = { child: number; comp: number; lightPicanha: number; lightLamb: number };
@@ -129,24 +161,38 @@ export const fullShare = (m: CoverMix) => Math.max(0, 1 - m.child - m.comp - m.l
 
 /* ------------------------------------------------------- hours of service */
 
-/** [open, close) on the hour grid: 1 = 11am ... 12 = 10pm. */
+/**
+ * [open, close) on the hour grid: 1 = 11am ... 12 = 10pm. Quarter-hour steps are allowed (1.5 = 11:30am,
+ * 11.5 = 9:30pm); hourly figures prorate the part of each hour that is open.
+ */
 export type ServiceWindow = [number, number];
 /** A day's service: lunch inside 11am-4pm, dinner inside 4pm-10pm; null = that service is closed. */
 export type ServiceDay = { lunch: ServiceWindow | null; dinner: ServiceWindow | null };
 export const LUNCH_RANGE: ServiceWindow = [SETUP_HOURS, PM_START];
 export const DINNER_RANGE: ServiceWindow = [PM_START, HOUR_LABELS.length];
 export const DEFAULT_SERVICE: ServiceDay = { lunch: [1, 6], dinner: [6, 12] };
+/** Service times snap to 15 minutes (0.25 of a grid hour). */
+export const SERVICE_STEP = 0.25;
+export const snapService = (x: number) => Math.round(x / SERVICE_STEP) * SERVICE_STEP;
 const inWin = (w: ServiceWindow | null, h: number) => !!w && h >= w[0] && h < w[1];
 const inSpan = (w: Span | null, h: number) => !!w && h >= w.start && h < w.end;
+/** Overlap of grid hour h (the bucket [h, h+1)) with a span, in hours (0..1). */
+const overlapHour = (w: Span | null, h: number) => (w ? Math.max(0, Math.min(h + 1, w.end) - Math.max(h, w.start)) : 0);
+/** Fraction of grid hour h that is open for service (lunch or dinner). */
+export function openFraction(s: Pick<Settings, "service">, day: number, h: number): number {
+  const sv = serviceOf(s, day);
+  const f = (w: ServiceWindow | null) => (w ? Math.max(0, Math.min(h + 1, w[1]) - Math.max(h, w[0])) : 0);
+  return Math.min(1, f(sv.lunch) + f(sv.dinner));
+}
+/** Fraction of grid hour h inside a crew span (setup + service). */
+export const spanFraction = (w: Span | null, h: number) => Math.min(1, overlapHour(w, h));
 export const serviceOf = (s: Pick<Settings, "service">, day: number): ServiceDay => s.service?.[day] ?? DEFAULT_SERVICE;
 export const isClosedDay = (s: Pick<Settings, "service">, day: number) => {
   const sv = serviceOf(s, day);
   return !sv.lunch && !sv.dinner;
 };
-export const isOpenHour = (s: Pick<Settings, "service">, day: number, h: number) => {
-  const sv = serviceOf(s, day);
-  return inWin(sv.lunch, h) || inWin(sv.dinner, h);
-};
+/** True when any part of grid hour h is open for service. */
+export const isOpenHour = (s: Pick<Settings, "service">, day: number, h: number) => openFraction(s, day, h) > 0;
 /** e.g. "11am–4pm, 4pm–10pm", "Dinner 5pm–10pm", "Closed". */
 export function describeService(sv: ServiceDay): string {
   const w = (x: ServiceWindow) => `${hourName(x[0])}\u2013${hourName(x[1])}`;
@@ -179,11 +225,11 @@ function sanitizeMix(raw: unknown): CoverMix {
 function sanitizeService(raw: unknown): ServiceDay[] {
   const win = (x: unknown, [lo, hi]: ServiceWindow): ServiceWindow | null => {
     if (!Array.isArray(x) || x.length !== 2) return null;
-    const o = Math.round(Number(x[0]));
-    const c = Math.round(Number(x[1]));
+    const o = snapService(Number(x[0]));
+    const c = snapService(Number(x[1]));
     if (!Number.isFinite(o) || !Number.isFinite(c)) return null;
-    const open = Math.max(lo, Math.min(hi - 1, o));
-    return [open, Math.max(open + 1, Math.min(hi, c))];
+    const open = Math.max(lo, Math.min(hi - SERVICE_STEP, o));
+    return [open, Math.max(open + SERVICE_STEP, Math.min(hi, c))];
   };
   return DAYS.map((_, i) => {
     const r = Array.isArray(raw) ? (raw[i] as Partial<ServiceDay> | undefined) : undefined;
@@ -245,10 +291,14 @@ export const DEFAULT_SETTINGS: Settings = {
   // ~$20.50/hr the labor % line works out to ~$157, so labor % binds by default and SPLH binds all-in.
   splhTarget: 150,
   budgetExcludeMgmt: true,
+  hoursPerGuestTarget: 0.6,
+  productivityTarget: "splh",
   coverMix: { ...NO_MIX },
   coverPrices: { ...DEFAULT_COVER_PRICES },
   guestsForOpenHours: false,
   guestOverrides: [],
+  requiredShifts: [],
+  managerStart: DAYS.map(() => null),
 };
 
 const clampInt = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(Number.isFinite(n) ? n : lo)));
@@ -301,9 +351,10 @@ export type DayForecast = {
   ignored: boolean;
 };
 
-function spread(guests: number, share: number[], mask: (h: number) => boolean): number[] {
-  const m = share.map((x, h) => (mask(h) ? x : 0));
-  if (guests > 0 && m.every((x) => x <= 0)) return guestsByHour(guests, share.map((_, h) => (mask(h) ? 1 : 0)));
+/** Spread guests by share x the fraction of each hour that is open (partial hours get a partial share). */
+function spread(guests: number, share: number[], weight: (h: number) => number): number[] {
+  const m = share.map((x, h) => x * weight(h));
+  if (guests > 0 && m.every((x) => x <= 0)) return guestsByHour(guests, share.map((_, h) => weight(h)));
   return guestsByHour(guests, m);
 }
 
@@ -317,9 +368,9 @@ export function dayForecast(s: Settings, day: number, date?: string): DayForecas
   const sv = serviceOf(s, day);
   const share = s.hourShare.map((x) => Math.max(0, x));
   const total = share.reduce((a, b) => a + b, 0);
-  const openShare = share.reduce((a, x, h) => a + (isOpenHour(s, day, h) ? x : 0), 0);
+  const openShare = share.reduce((a, x, h) => a + x * openFraction(s, day, h), 0);
   const g = s.guestsForOpenHours ? Math.round(s.guestsByDay[day] ?? 0) : total > 0 ? Math.round(((s.guestsByDay[day] ?? 0) * openShare) / total) : 0;
-  let arrivals = spread(g, share, (h) => isOpenHour(s, day, h));
+  let arrivals = spread(g, share, (h) => openFraction(s, day, h));
   const part = (a: number[], am: boolean) => a.reduce((x, y, h) => x + ((h < PM_START) === am ? y : 0), 0);
   const base = { lunch: part(arrivals, true), dinner: part(arrivals, false) };
   const mine = (s.guestOverrides ?? []).filter((o) => o.date === iso);
@@ -331,8 +382,9 @@ export function dayForecast(s: Settings, day: number, date?: string): DayForecas
   if (!sv.dinner && sv.lunch) lunch = Math.round(adj.total);
   if (!sv.lunch && sv.dinner) dinner = Math.round(adj.total);
   const ignored = closed || (!sv.lunch && adj.adjusted.AM && !adj.adjusted.day) || (!sv.dinner && adj.adjusted.PM && !adj.adjusted.day);
-  const lunchArr = spread(lunch, share, (h) => h < PM_START && inWin(sv.lunch, h));
-  const dinnerArr = spread(dinner, share, (h) => h >= PM_START && inWin(sv.dinner, h));
+  const winFrac = (w: ServiceWindow | null, h: number) => (w ? Math.max(0, Math.min(h + 1, w[1]) - Math.max(h, w[0])) : 0);
+  const lunchArr = spread(lunch, share, (h) => (h < PM_START ? winFrac(sv.lunch, h) : 0));
+  const dinnerArr = spread(dinner, share, (h) => (h >= PM_START ? winFrac(sv.dinner, h) : 0));
   arrivals = lunchArr.map((x, h) => x + dinnerArr[h]);
   return { date: iso, closed, arrivals, lunch, dinner, base, adjusted: adj.adjusted, labels: adj.labels, ignored };
 }
@@ -366,24 +418,71 @@ export const serversFor = (s: Settings, guests: number) => floorStaff(guests, s.
 
 export const toggleOn = (t: DayToggle, day: number) => (isWeekend(day) ? t.weekend : t.weekday);
 
-/** Headcount needed each hour, by position, for one day. `guests` = guests in the dining room each hour. */
-export function staffingNeed(s: Settings, day: number, guests: number[]): Record<PositionId, number[]> {
-  const wk = isWeekend(day);
-  const need = Object.fromEntries(POSITIONS.map((p) => [p.id, new Array(CLOSE).fill(0)])) as Record<PositionId, number[]>;
+/**
+ * 15-minute slots inside the grid (slot i covers [i/4, (i+1)/4) grid hours). Staffing, setups and shift
+ * edges are worked out per slot, so quarter-hour opens and closes land exactly.
+ */
+export const SLOTS_PER_HOUR = 4;
+export const SLOT_COUNT = CLOSE * SLOTS_PER_HOUR;
+
+type SlotKind = "closed" | "setup" | "service";
+/** What each 15-minute slot is: open for service, a crew's setup, or closed. */
+export function slotKinds(s: Pick<Settings, "service">, day: number): SlotKind[] {
+  const sv = serviceOf(s, day);
   const { am, pm } = serviceParts(s, day);
-  for (let h = 0; h < CLOSE; h++) {
-    if (!inSpan(am, h) && !inSpan(pm, h)) continue; // closed: nobody
+  const win = (w: ServiceWindow | null, a: number, b: number) => !!w && b > w[0] && a < w[1];
+  const span = (w: Span | null, a: number, b: number) => !!w && b > w.start && a < w.end;
+  return Array.from({ length: SLOT_COUNT }, (_, i) => {
+    const a = i / SLOTS_PER_HOUR;
+    const b = (i + 1) / SLOTS_PER_HOUR;
+    if (win(sv.lunch, a, b) || win(sv.dinner, a, b)) return "service";
+    if (span(am, a, b) || span(pm, a, b)) return "setup";
+    return "closed";
+  });
+}
+
+/** Headcount each position needs in every 15-minute slot. `guests` = guests in the dining room each hour. */
+export function slotStaffingNeed(s: Settings, day: number, guests: number[]): Record<PositionId, number[]> {
+  const wk = isWeekend(day);
+  const need = Object.fromEntries(POSITIONS.map((p) => [p.id, new Array(SLOT_COUNT).fill(0)])) as Record<PositionId, number[]>;
+  const kinds = slotKinds(s, day);
+  const { am } = serviceParts(s, day);
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    if (kinds[i] === "closed") continue;
+    const h = Math.floor(i / SLOTS_PER_HOUR);
     const g = guests[h] ?? 0;
-    const setup = !isOpenHour(s, day, h);
-    need.gaucho[h] = (setup ? s.minGauchos : gauchosFor(s, g)) + (wk ? s.weekendExtraGauchos : 0);
-    need.server[h] = (setup ? s.minServers : serversFor(s, g)) + (wk ? s.weekendExtraServers : 0);
-    need.host[h] = !setup && toggleOn(s.host, day) ? 1 : 0;
-    need.busser[h] = !setup && toggleOn(s.busser, day) ? 1 : 0;
-    need.salad[h] = inSpan(am, h) ? s.saladAm : s.saladPm;
-    need.dish[h] = s.dishwashers;
-    need.manager[h] = 1; // always a manager on duty while open
+    const setup = kinds[i] === "setup";
+    need.gaucho[i] = (setup ? s.minGauchos : gauchosFor(s, g)) + (wk ? s.weekendExtraGauchos : 0);
+    need.server[i] = (setup ? s.minServers : serversFor(s, g)) + (wk ? s.weekendExtraServers : 0);
+    need.host[i] = !setup && toggleOn(s.host, day) ? 1 : 0;
+    need.busser[i] = !setup && toggleOn(s.busser, day) ? 1 : 0;
+    need.salad[i] = am && i / SLOTS_PER_HOUR < am.end ? s.saladAm : s.saladPm;
+    need.dish[i] = s.dishwashers;
+    need.manager[i] = 1; // always a manager on duty while open
   }
   return need;
+}
+
+/**
+ * Headcount needed each hour, by position, for one day (the most people needed in any 15-minute slot of
+ * that hour). `guests` = guests in the dining room each hour.
+ */
+export function staffingNeed(s: Settings, day: number, guests: number[]): Record<PositionId, number[]> {
+  const slots = slotStaffingNeed(s, day, guests);
+  const need = Object.fromEntries(POSITIONS.map((p) => [p.id, new Array(CLOSE).fill(0)])) as Record<PositionId, number[]>;
+  for (const p of POSITIONS) for (let h = 0; h < CLOSE; h++) need[p.id][h] = Math.max(...slots[p.id].slice(h * SLOTS_PER_HOUR, (h + 1) * SLOTS_PER_HOUR));
+  return need;
+}
+
+/**
+ * Person-hours each position needs in each hour (setup-to-close, prorated for partial hours): the
+ * headcount in each 15-minute slot x 0.25. Used to compare a real schedule with the staffing rules.
+ */
+export function staffingNeedHours(s: Settings, day: number, guests: number[]): Record<PositionId, number[]> {
+  const slots = slotStaffingNeed(s, day, guests);
+  const out = Object.fromEntries(POSITIONS.map((p) => [p.id, new Array(CLOSE).fill(0)])) as Record<PositionId, number[]>;
+  for (const p of POSITIONS) for (let h = 0; h < CLOSE; h++) out[p.id][h] = slots[p.id].slice(h * SLOTS_PER_HOUR, (h + 1) * SLOTS_PER_HOUR).reduce((a, b) => a + b, 0) / SLOTS_PER_HOUR;
+  return out;
 }
 
 /* --------------------------------------------------------- shift builder */
@@ -404,6 +503,8 @@ export type Shift = Span & {
   dtAt?: number;
   /** Hours this person already has earlier in the week (week plan). */
   weekBefore?: number;
+  /** A required (fixed) shift from the settings. */
+  required?: boolean;
 };
 
 /**
@@ -444,7 +545,6 @@ const SPLIT_POSITIONS: PositionId[] = ["gaucho", "server", "host", "busser", "di
 /** The recommended schedule for one day, plus one gaucho and one server on call. */
 export function buildDaySchedule(s: Settings, day: number, date?: string): Shift[] {
   const guests = guestsInHouse(dayForecast(s, day, date).arrivals, s.dwellMinutes);
-  const need = staffingNeed(s, day, guests);
   const { am: amSpan, pm: pmSpan } = serviceParts(s, day);
   if (!amSpan && !pmSpan) return [];
   const close = (pmSpan ?? amSpan)!.end;
@@ -455,8 +555,18 @@ export function buildDaySchedule(s: Settings, day: number, date?: string): Shift
   };
   // Lunch (AM) and dinner (PM) are built as separate shifts, the way a churrascaria runs its floor.
   // Shifts never run past the state's daily overtime line (maxShiftFor).
-  const part = (p: PositionId, span: Span | null) =>
-    span ? shiftsFromNeed(need[p].slice(span.start, span.end), Math.min(s.minShiftHours, span.end - span.start), maxShiftFor(s, s.wages[p])).map((x) => ({ start: x.start + span.start, end: x.end + span.start })) : [];
+  const slotNeed = slotStaffingNeed(s, day, guests);
+  // Built on 15-minute slots so quarter-hour service edges (11:30 open, 9:30 close) are exact.
+  const part = (p: PositionId, span: Span | null) => {
+    if (!span) return [];
+    const a = Math.round(span.start * SLOTS_PER_HOUR);
+    const b = Math.round(span.end * SLOTS_PER_HOUR);
+    const len = span.end - span.start;
+    return shiftsFromNeed(slotNeed[p].slice(a, b), Math.min(s.minShiftHours, len) * SLOTS_PER_HOUR, maxShiftFor(s, s.wages[p]) * SLOTS_PER_HOUR).map((x) => ({
+      start: (x.start + a) / SLOTS_PER_HOUR,
+      end: (x.end + a) / SLOTS_PER_HOUR,
+    }));
+  };
   for (const p of SPLIT_POSITIONS) {
     for (const span of [...part(p, amSpan), ...part(p, pmSpan)]) add(p, span);
   }
@@ -467,9 +577,39 @@ export function buildDaySchedule(s: Settings, day: number, date?: string): Shift
   if (toggleOn(s.trainee, day) && pmSpan) {
     out.push({ id: "trainee1", name: "Trainee gaucho", position: "gaucho", dept: "gauchos", wage: s.traineeWage, start: pmSpan.start, end: pmSpan.end, training: true });
   }
-  out.push({ id: "oncall-gaucho", name: "Gaucho (on call)", position: "gaucho", dept: "gauchos", wage: s.wages.gaucho, start: close, end: close, onCall: true });
+  applyRequiredShifts(s, day, out, add);
+    out.push({ id: "oncall-gaucho", name: "Gaucho (on call)", position: "gaucho", dept: "gauchos", wage: s.wages.gaucho, start: close, end: close, onCall: true });
   out.push({ id: "oncall-server", name: "Server (on call)", position: "server", dept: "foh", wage: s.wages.server, start: close, end: close, onCall: true });
   return out;
+}
+
+/**
+ * Required shifts and the opening-manager start. Required fixed shifts are added as extra shifts (they
+ * are always scheduled and counted). The "server at every service open" rule only adds a server when no
+ * scheduled server is already on at that open time; it runs for the server minimum shift (or to the
+ * service's close if shorter). The opening manager's shift is extended back to the manager start time.
+ */
+function applyRequiredShifts(s: Settings, day: number, out: Shift[], add: (position: PositionId, span: Span, extra?: Partial<Shift>) => void) {
+  const covers = (position: PositionId, t: number) => out.some((x) => x.position === position && !x.onCall && !x.training && x.start <= t + 1e-9 && x.end > t + 1e-9);
+  const sv = serviceOf(s, day);
+  for (const r of s.requiredShifts ?? []) {
+    if (!r.days[day]) continue;
+    if (r.openingServer) {
+      for (const w of [sv.lunch, sv.dinner]) {
+        if (!w) continue;
+        if (covers("server", w[0])) continue;
+        const end = Math.min(w[0] + s.minShiftHours, w[1]);
+        add("server", { start: w[0], end }, { required: true, name: "Server (opening)" });
+      }
+      continue;
+    }
+    add(r.position, { start: r.start, end: r.end }, { required: true });
+  }
+  const ms = s.managerStart?.[day];
+  if (ms !== null && ms !== undefined) {
+    const managers = out.filter((x) => x.position === "manager" && !x.onCall).sort((a, b) => a.start - b.start);
+    if (managers.length && managers[0].start > ms) managers[0].start = ms;
+  }
 }
 
 /* ------------------------------------------------------- labor rollups */
@@ -477,7 +617,7 @@ export function buildDaySchedule(s: Settings, day: number, date?: string): Shift
 export const isExcluded = (sh: Pick<Shift, "mgmt" | "training">) => !!(sh.mgmt || sh.training);
 
 /** Paid gaucho hours (trainees are on the training line and don't carry skewers), optionally within [from, to). */
-export const gauchoHoursOf = (shifts: (Shift & Span)[], from = 0, to = Infinity) =>
+export const gauchoHoursOf = (shifts: (Shift & Span)[], from = -Infinity, to = Infinity) =>
   shifts.reduce((a, sh) => (sh.position === "gaucho" && !sh.training ? a + shiftHours(sh, from, to) : a), 0);
 
 export type LaborLines = {
@@ -493,7 +633,7 @@ export type LaborLines = {
 };
 
 /** Split a set of shifts into the hourly / manager / training / total lines. Training wins over mgmt. */
-export function laborLines(shifts: (Shift & Span)[], otAfter = 8, from = 0, to = Infinity): LaborLines {
+export function laborLines(shifts: (Shift & Span)[], otAfter = 8, from = -Infinity, to = Infinity): LaborLines {
   const l: LaborLines = { hourly: 0, manager: 0, training: 0, total: 0, hourlyHours: 0, managerHours: 0, trainingHours: 0, totalHours: 0 };
   for (const sh of shifts) {
     const c = shiftCost(sh, otAfter, from, to);
@@ -518,7 +658,7 @@ export function laborLines(shifts: (Shift & Span)[], otAfter = 8, from = 0, to =
  * The day view of labor. With the toggle on, manager and training labor are left out of labor $,
  * labor % and hours (and so out of the send-home math); the all-in figures are always returned too.
  */
-export function dayLaborView(shifts: (Shift & Span)[], sales: number, excludeMgmtTraining: boolean, otAfter = 8, from = 0, to = Infinity) {
+export function dayLaborView(shifts: (Shift & Span)[], sales: number, excludeMgmtTraining: boolean, otAfter = 8, from = -Infinity, to = Infinity) {
   const lines = laborLines(shifts, otAfter, from, to);
   const dayCost = excludeMgmtTraining ? lines.hourly : lines.total;
   const dayHours = excludeMgmtTraining ? lines.hourlyHours : lines.totalHours;
@@ -645,7 +785,15 @@ export function dayPlan(s: Settings, day: number, date?: string): DayPlan {
 
 /* ------------------------------------------------- suggested labor hours */
 
-export type HoursBudget = { days: (DayBudget & { lunch: DayBudget; dinner: DayBudget })[]; week: ReturnType<typeof weekBudget>; rate: number; laborPct: number; splh: number; excludeMgmt: boolean };
+export type HoursBudget = { days: (DayBudget & { lunch: DayBudget; dinner: DayBudget })[]; week: ReturnType<typeof weekBudget>; rate: number; laborPct: number; splh: number; hoursPerGuest: number; productivity: ProductivityTarget; excludeMgmt: boolean };
+
+/** The budget targets for the chosen scope: hourly-only (day target) or all-in (all-in target). */
+export const budgetTargetsOf = (s: Pick<Settings, "dayTargetPct" | "targetPct" | "splhTarget" | "hoursPerGuestTarget" | "productivityTarget">, excludeMgmt: boolean) => ({
+  laborPct: excludeMgmt ? s.dayTargetPct : s.targetPct,
+  splh: s.splhTarget,
+  hoursPerGuest: s.hoursPerGuestTarget,
+  productivity: s.productivityTarget,
+});
 
 /**
  * Suggested hours for each day and the week: hours at labor % = sales x target / average rate, hours at
@@ -657,23 +805,24 @@ export function hoursBudget(s: Settings, plans: DayPlan[], excludeMgmt = s.budge
   const counted = (sh: Shift) => !sh.onCall && !(excludeMgmt && isExcluded(sh));
   const all = plans.flatMap((p) => p.shifts.filter(counted));
   const rate = blendedRate(all.map((sh) => ({ hours: shiftHours(sh), rate: sh.wage })), s.wages.server);
-  const t = { laborPct: excludeMgmt ? s.dayTargetPct : s.targetPct, splh: s.splhTarget };
+  const t = budgetTargetsOf(s, excludeMgmt);
   const days = plans.map((p) => {
     const { am, pm } = serviceParts(s, p.day);
     const sh = p.shifts.filter(counted);
     const salesIn = (lunch: boolean) => p.forecast.arrivals.reduce((a, g, h) => a + ((h < PM_START) === lunch ? salesFor(s, g, h) : 0), 0);
+    const guestsIn = (lunch: boolean) => p.forecast.arrivals.reduce((a, g, h) => a + ((h < PM_START) === lunch ? g : 0), 0);
     // Lunch hours = the AM crew's span; dinner = the rest of the day.
     const lunchEnd = am ? am.end : pm ? pm.start : 0;
     const hoursIn = (from: number, to: number) => sh.reduce((a, x) => a + shiftHours(x, from, to), 0);
     const label = `${DAY_SHORT[p.day]}`;
     const scheduled = sh.reduce((a, x) => a + shiftHours(x), 0);
     return {
-      ...dayBudget({ label, sales: p.sales, rate, scheduled, closed: p.closed }, t),
-      lunch: dayBudget({ label: "Lunch", sales: salesIn(true), rate, scheduled: hoursIn(0, lunchEnd), closed: !am }, t),
-      dinner: dayBudget({ label: "Dinner", sales: salesIn(false), rate, scheduled: hoursIn(lunchEnd, CLOSE), closed: !pm }, t),
+      ...dayBudget({ label, sales: p.sales, guests: p.guests, rate, scheduled, closed: p.closed }, t),
+      lunch: dayBudget({ label: "Lunch", sales: salesIn(true), guests: guestsIn(true), rate, scheduled: hoursIn(0, lunchEnd), closed: !am }, t),
+      dinner: dayBudget({ label: "Dinner", sales: salesIn(false), guests: guestsIn(false), rate, scheduled: hoursIn(lunchEnd, CLOSE), closed: !pm }, t),
     };
   });
-  return { days, week: weekBudget(days), rate, laborPct: t.laborPct, splh: t.splh, excludeMgmt };
+  return { days, week: weekBudget(days), rate, laborPct: t.laborPct, splh: t.splh, hoursPerGuest: t.hoursPerGuest, productivity: t.productivity, excludeMgmt };
 }
 
 export type Rollup = { label: string; days: number; guests: number; sales: number; lines: LaborLines; gauchoHours: number };
@@ -788,6 +937,8 @@ export function sanitizeSettings(raw: unknown): Settings {
     stateMinWage: typeof r.stateMinWage === "number" && Number.isFinite(r.stateMinWage) && r.stateMinWage > 0 ? Math.min(100, r.stateMinWage) : null,
     splhTarget: num(r.splhTarget, d.splhTarget, 5, 2000),
     budgetExcludeMgmt: typeof r.budgetExcludeMgmt === "boolean" ? r.budgetExcludeMgmt : d.budgetExcludeMgmt,
+    hoursPerGuestTarget: num(r.hoursPerGuestTarget, d.hoursPerGuestTarget, 0.05, 10),
+    productivityTarget: r.productivityTarget === "hpg" || r.productivityTarget === "both" ? r.productivityTarget : "splh",
     coverMix: sanitizeMix(r.coverMix),
     coverPrices: {
       child: num(r.coverPrices?.child, d.coverPrices.child, 0, 500),
@@ -796,5 +947,36 @@ export function sanitizeSettings(raw: unknown): Settings {
     },
     guestsForOpenHours: typeof r.guestsForOpenHours === "boolean" ? r.guestsForOpenHours : d.guestsForOpenHours,
     guestOverrides: sanitizeOverrides(r.guestOverrides).slice(-400),
+    requiredShifts: sanitizeRequired(r.requiredShifts),
+    managerStart: DAYS.map((_, i) => {
+      const v = Array.isArray(r.managerStart) ? r.managerStart[i] : null;
+      return typeof v === "number" && Number.isFinite(v) ? Math.max(GRID_MIN, Math.min(CLOSE - SERVICE_STEP, snapService(v))) : null;
+    }),
   };
+}
+
+/** Earliest grid hour a shift can start: 6am (-4 on the 10am grid). */
+function sanitizeRequired(raw: unknown): RequiredShift[] {
+  if (!Array.isArray(raw)) return [];
+  const ids = new Set(POSITIONS.map((p) => p.id));
+  const out: RequiredShift[] = [];
+  raw.slice(0, 60).forEach((x, i) => {
+    if (!x || typeof x !== "object") return;
+    const r = x as Partial<RequiredShift>;
+    if (!ids.has(r.position as PositionId)) return;
+    const start = snapService(Number(r.start));
+    const end = snapService(Number(r.end));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    const days = DAYS.map((_, d) => (Array.isArray(r.days) ? r.days[d] === true : false));
+    out.push({
+      id: typeof r.id === "string" && r.id ? r.id.slice(0, 40) : `req${i + 1}`,
+      position: r.position as PositionId,
+      days,
+      start: Math.max(GRID_MIN, start),
+      end: Math.min(CLOSE + 8, end),
+      ...(r.openingServer === true ? { openingServer: true } : {}),
+      ...(typeof r.label === "string" && r.label ? { label: r.label.slice(0, 60) } : {}),
+    });
+  });
+  return out;
 }

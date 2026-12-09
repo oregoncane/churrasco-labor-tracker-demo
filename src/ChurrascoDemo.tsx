@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import NotificationCard from "./NotificationCard";
 import type { DemoAlert } from "./notifications";
-import { buildPeriods, hourCost, isOtHour, shiftCost, shiftHours, summaryUrl, worksAt, type DayFigures, type ShiftSnapshot, type SnapshotAction, type SnapshotFlag } from "./lib/shift-summary";
+import { buildPeriods, hourCost, shiftCost, shiftHours, summaryUrl, worksAt, type DayFigures, type ShiftSnapshot, type SnapshotAction, type SnapshotFlag } from "./lib/shift-summary";
 import * as C from "./lib/churrasco";
 import * as P from "./lib/passador";
 import { coverFigures } from "./lib/prime";
@@ -113,8 +113,8 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   const inDay = (sh: Live) => !(exclude && C.isExcluded(sh));
   const dayActual = actual.filter(inDay);
   const daySched = shifts.filter(inDay);
-  const cost = (list: Live[], from = 0, to = CLOSE) => list.reduce((a, sh) => a + shiftCost(sh, ot, from, to), 0);
-  const hrs = (list: Live[], from = 0, to = CLOSE) => list.reduce((a, sh) => a + shiftHours(sh, from, to), 0);
+  const cost = (list: Live[], from = -Infinity, to = CLOSE) => list.reduce((a, sh) => a + shiftCost(sh, ot, from, to), 0);
+  const hrs = (list: Live[], from = -Infinity, to = CLOSE) => list.reduce((a, sh) => a + shiftHours(sh, from, to), 0);
   const laborAt = (list: Live[], h: number) => list.reduce((a, sh) => a + hourCost(sh, h, ot), 0);
   const headsAt = (list: Live[], h: number) => list.reduce((a, sh) => a + (worksAt(sh, h) ? 1 : 0), 0);
 
@@ -169,7 +169,7 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   const guestsPerLaborHour = dayHoursToDate > 0 ? guestsToDate / dayHoursToDate : 0;
 
   // ---- labor tied to covers: gaucho hours exclude trainees; prime cost is always all-in labor + meat
-  const gauchoHrsToDate = C.gauchoHoursOf(actual, 0, now);
+  const gauchoHrsToDate = C.gauchoHoursOf(actual, -Infinity, now);
   const gauchoHrsEod = C.gauchoHoursOf(actual);
   const gauchoHrsSched = C.gauchoHoursOf(shifts);
   const coverToDate = coverFigures({ guests: guestsToDate, sales: salesToDate, labor: allInToDate, gauchoHours: gauchoHrsToDate, meatPerGuest });
@@ -290,11 +290,15 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
     let otH = 0;
     let first = -1;
     let c = 0;
-    for (let h = sh.start; h < sh.end; h++) if (isOtHour(sh, h, ot)) {
-      if (first < 0) first = h;
-      if (h >= now) {
-        otH += 1;
-        c += hourCost(sh, h, ot) - sh.wage;
+    // Overtime starts a fixed number of hours into the shift (or at its start, for a 7th straight day).
+    const otStart = sh.start + Math.max(0, sh.otAt ?? ot);
+    const otEnd = sh.end;
+    if (otEnd > otStart) {
+      first = otStart;
+      const from = Math.max(otStart, now);
+      if (otEnd > from) {
+        otH = otEnd - from;
+        c = shiftCost(sh, ot, from, otEnd) - otH * sh.wage;
       }
     }
     if (otH <= 0) continue;

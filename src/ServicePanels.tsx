@@ -7,6 +7,7 @@ import * as C from "./lib/churrasco";
 import { US_STATES, NV_DEFAULT_MIN_WAGE, stateRule } from "./lib/overtime";
 import { clearOverride, OVERRIDE_LABELS, setOverride, type OverrideTarget, type SalesOverride } from "./lib/sales-overrides";
 import { btnSm, card, field, hoursLabel, Metric, money, pct } from "./ui";
+import { splhEquivalent } from "./lib/labor-budget";
 
 const hint = "mt-1 text-sm text-zinc-600 dark:text-zinc-400";
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -33,7 +34,7 @@ const PRESETS: { label: string; make: () => C.ServiceDay[] }[] = [
 
 function HourSelect({ label, value, from, to, onChange, disabled }: { label: string; value: number; from: number; to: number; onChange: (n: number) => void; disabled?: boolean }) {
   const opts = [];
-  for (let h = from; h <= to; h++) opts.push(h);
+  for (let h = from; h <= to + 1e-9; h += C.SERVICE_STEP) opts.push(Math.round(h * 4) / 4);
   return (
     <select aria-label={label} disabled={disabled} className="rounded-md border border-zinc-300 bg-white px-1.5 py-1 text-sm text-zinc-900 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100" value={String(value)} onChange={(e) => onChange(Number(e.target.value))}>
       {opts.map((h) => <option key={h} value={h}>{C.hourName(h)}</option>)}
@@ -50,9 +51,9 @@ function WindowEditor({ day, part, win, range, onChange }: { day: string; part: 
         <input type="checkbox" className="h-4 w-4 accent-emerald-600" aria-label={`${day} ${part.toLowerCase()} service`} checked={on} onChange={(e) => onChange(e.target.checked ? w : null)} />
         <span className="w-12">{part}</span>
       </label>
-      <HourSelect label={`${day} ${part.toLowerCase()} opens`} value={w[0]} from={range[0]} to={range[1] - 1} disabled={!on} onChange={(o) => onChange([o, Math.max(o + 1, w[1])])} />
+      <HourSelect label={`${day} ${part.toLowerCase()} opens`} value={w[0]} from={range[0]} to={range[1] - 1} disabled={!on} onChange={(o) => onChange([o, Math.max(o + C.SERVICE_STEP, w[1])])} />
       <span className="text-xs text-zinc-400">to</span>
-      <HourSelect label={`${day} ${part.toLowerCase()} closes`} value={w[1]} from={range[0] + 1} to={range[1]} disabled={!on} onChange={(c) => onChange([Math.min(w[0], c - 1), c])} />
+      <HourSelect label={`${day} ${part.toLowerCase()} closes`} value={w[1]} from={range[0] + 1} to={range[1]} disabled={!on} onChange={(c) => onChange([Math.min(w[0], c - C.SERVICE_STEP), c])} />
     </div>
   );
 }
@@ -63,7 +64,7 @@ export function HoursOfServiceGroup({ settings: S, onChange }: { settings: C.Set
     <fieldset className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700" id="hours-of-service">
       <legend className="px-1 text-sm font-semibold">Hours of service</legend>
       <p className="mb-2 text-sm text-zinc-600 dark:text-zinc-400">
-        Lunch runs inside 11am&ndash;4pm and dinner inside 4pm&ndash;10pm. Each crew comes in an hour before its service for setup (none when dinner follows lunch straight on). Closed hours get no guests and no shifts. The planner works in whole hours, so an 11:30 open or 9:30 close is entered as 11am or 10pm (rounded out). Unless you tick &ldquo;guests for the hours I&rsquo;m open&rdquo; in the guest forecast, those numbers are for a full lunch-and-dinner day, so closing a service drops its guests.
+        Lunch runs inside 11am&ndash;4pm and dinner inside 4pm&ndash;10pm. Each crew comes in an hour before its service for setup (none when dinner follows lunch straight on). Opens and closes can be set in 15-minute steps (e.g. 11:30am or 9:30pm); the hourly guest, staffing and hours figures prorate a partial hour. Closed hours get no guests and no shifts. Unless you tick &ldquo;guests for the hours I&rsquo;m open&rdquo; in the guest forecast, those numbers are for a full lunch-and-dinner day, so closing a service drops its guests.
       </p>
       <div className="mb-2 flex flex-wrap gap-2">
         {PRESETS.map((p) => (
@@ -274,33 +275,54 @@ export function HoursBudgetCard({ settings: S, onChange, plans }: { settings: C.
   const b = useMemo(() => C.hoursBudget(S, plans), [S, plans]);
   const set = <K extends keyof C.Settings>(k: K, v: C.Settings[K]) => onChange(C.sanitizeSettings({ ...S, [k]: v }));
   const w = b.week;
+  const prodLabel = S.productivityTarget === "splh" ? "" : S.productivityTarget === "hpg" ? ` (${S.hoursPerGuestTarget} labor hrs per guest)` : ` (SPLH and ${S.hoursPerGuestTarget} labor hrs per guest)`;
+  const equiv = splhEquivalent(w.sales, w.guests, S.hoursPerGuestTarget);
   return (
     <section id="hours-budget" className={`${card} scroll-mt-4`} aria-labelledby="hb-h">
       <h2 id="hb-h" className="text-lg font-semibold">Suggested labor hours</h2>
       <p className={hint}>
-        The hours each day can carry and still meet <strong>both</strong> your {pct(b.laborPct)} {b.excludeMgmt ? "day" : "all-in"} labor target and your sales-per-labor-hour target: hours at labor % = sales &times; {pct(b.laborPct)} &divide; {money(b.rate)}/hr average rate; hours at SPLH = sales &divide; SPLH target. The lower one is suggested (it &ldquo;binds&rdquo;), then compared with the hours the Schedule Builder scheduled.
+        The hours each day can carry and still meet your <strong>{pct(b.laborPct)} {b.excludeMgmt ? "hourly-only (excl. manager & training)" : "all-in (incl. manager & training)"} labor % target</strong> and your productivity target{prodLabel}: hours at labor % = sales &times; {pct(b.laborPct)} &divide; {money(b.rate)}/hr average rate{b.excludeMgmt ? " of hourly staff" : " of everyone, managers and training included"}. The lowest one is suggested (it &ldquo;binds&rdquo;), then compared with the hours the Schedule Builder scheduled.
       </p>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
         <label className="text-sm">
-          <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">SPLH target (sales per labor hour)</span>
-          <span className="flex items-center gap-1">
-            <span className="text-zinc-500">$</span>
-            <input type="number" step={5} min={5} aria-label="SPLH target" className={field} value={S.splhTarget} onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n) && n > 0) set("splhTarget", n); }} />
-          </span>
-          <span className="mt-1 block text-xs text-zinc-500">The sample week runs {money0(w.sales / Math.max(1, plans.reduce((a, p) => a + (b.excludeMgmt ? p.lines.hourlyHours : p.lines.totalHours), 0)))} per {b.excludeMgmt ? "hourly" : ""} labor hour as built.</span>
+          <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">Productivity target</span>
+          <select aria-label="Productivity target" className={field} value={S.productivityTarget} onChange={(e) => set("productivityTarget", e.target.value as "splh" | "hpg" | "both")}>
+            <option value="splh">Sales per labor hour (SPLH)</option>
+            <option value="hpg">Labor hours per guest</option>
+            <option value="both">Both</option>
+          </select>
         </label>
-        <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" aria-label="Leave manager and training out of suggested hours" checked={S.budgetExcludeMgmt} onChange={(e) => set("budgetExcludeMgmt", e.target.checked)} />
+        {S.productivityTarget !== "hpg" ? (
+          <label className="text-sm">
+            <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">SPLH target (sales per labor hour)</span>
+            <span className="flex items-center gap-1">
+              <span className="text-zinc-500">$</span>
+              <input type="number" step={5} min={5} aria-label="SPLH target" className={field} value={S.splhTarget} onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n) && n > 0) set("splhTarget", n); }} />
+            </span>
+            <span className="mt-1 block text-xs text-zinc-500">Hours at SPLH = sales &divide; SPLH target.</span>
+          </label>
+        ) : null}
+        {S.productivityTarget !== "splh" ? (
+          <label className="text-sm">
+            <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">Labor hours per guest target</span>
+            <input type="number" step={0.05} min={0.05} aria-label="Labor hours per guest target" className={field} value={S.hoursPerGuestTarget} onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n) && n > 0) set("hoursPerGuestTarget", n); }} />
+            <span className="mt-1 block text-xs text-zinc-500">
+              Hours = guests &times; {S.hoursPerGuestTarget}. At this week&rsquo;s average check of {money(w.guests > 0 ? w.sales / w.guests : 0)}, that is about {equiv !== null ? money0(equiv) : "n/a"} SPLH.
+            </span>
+          </label>
+        ) : null}
+        <label className="flex items-start gap-2 text-sm sm:col-span-3">
+          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" aria-label="Labor % target is hourly-only (leave manager and training out)" checked={S.budgetExcludeMgmt} onChange={(e) => set("budgetExcludeMgmt", e.target.checked)} />
           <span>
-            <span className="font-medium">Leave manager &amp; training out</span>
+            <span className="font-medium">Labor % target is hourly-only (leave manager &amp; training out)</span>
             <span className="block text-xs text-zinc-500">
-              On (default, like the live day view): managers and trainees are outside the hours budget; it uses the {pct(S.dayTargetPct)} day target, hourly staff&rsquo;s average rate and hourly hours (managers are treated like salaried overhead). Off: everyone counts, at the {pct(S.targetPct)} all-in target. The weekly and monthly breakdowns always show manager and training on their own lines.
+              On (default, like the live day view): the budget uses the {pct(S.dayTargetPct)} <strong>hourly-only</strong> target, hourly staff&rsquo;s average rate and hourly hours. Off: everyone counts, at the {pct(S.targetPct)} <strong>all-in</strong> target (managers&rsquo; and training cost included in the rate, their hours in the budget). The weekly and monthly breakdowns always show manager and training on their own lines.
             </span>
           </span>
         </label>
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Metric label="Suggested hours (week)" value={hoursLabel(w.suggested)} detail={`labor % binds ${w.pctBoundDays} days, SPLH ${w.splhBoundDays}`} />
+        <Metric label="Suggested hours (week)" value={hoursLabel(w.suggested)} detail={[w.pctBoundDays ? `labor % binds ${w.pctBoundDays} days` : "", w.splhBoundDays ? `SPLH ${w.splhBoundDays}` : "", w.hpgBoundDays ? `hrs/guest ${w.hpgBoundDays}` : ""].filter(Boolean).join(", ")} />
         <Metric label="Scheduled hours" value={hoursLabel(w.scheduled ?? 0)} detail={b.excludeMgmt ? "hourly staff only" : "everyone"} />
         <Metric label="Over / under" value={`${(w.variance ?? 0) > 0 ? "+" : ""}${hoursLabel(w.variance ?? 0)}`} detail={w.status === "over" ? "trim hours" : w.status === "under" ? "room to add hours" : "on budget"} tone={w.status === "over" ? "danger" : w.status === "under" ? "warning" : "success"} />
         <Metric label="Labor $ allowed" value={money0(w.laborDollars)} detail={`at ${pct(b.laborPct)} of ${money0(w.sales)}`} />
@@ -312,7 +334,8 @@ export function HoursBudgetCard({ settings: S, onChange, plans }: { settings: C.
               <th className="py-1 pr-2 font-medium">Day</th>
               <th className="py-1 pr-2 text-right font-medium">Sales</th>
               <th className="py-1 pr-2 text-right font-medium">Hrs at labor %</th>
-              <th className="py-1 pr-2 text-right font-medium">Hrs at SPLH</th>
+              {S.productivityTarget !== "hpg" ? <th className="py-1 pr-2 text-right font-medium">Hrs at SPLH</th> : null}
+              {S.productivityTarget !== "splh" ? <th className="py-1 pr-2 text-right font-medium">Hrs at hrs/guest</th> : null}
               <th className="py-1 pr-2 text-right font-medium">Suggested</th>
               <th className="py-1 pr-2 font-medium">Binds</th>
               <th className="py-1 pr-2 text-right font-medium">Scheduled</th>
@@ -332,7 +355,8 @@ export function HoursBudgetCard({ settings: S, onChange, plans }: { settings: C.
                 </td>
                 <td className="py-1.5 pr-2 text-right tabular-nums">{d.binding === "closed" ? "\u2014" : money0(d.sales)}</td>
                 <td className="py-1.5 pr-2 text-right tabular-nums">{d.binding === "closed" ? "\u2014" : hoursLabel(d.byPct)}</td>
-                <td className="py-1.5 pr-2 text-right tabular-nums">{d.binding === "closed" ? "\u2014" : hoursLabel(d.bySplh)}</td>
+                {S.productivityTarget !== "hpg" ? <td className="py-1.5 pr-2 text-right tabular-nums">{d.binding === "closed" ? "\u2014" : hoursLabel(d.bySplh)}</td> : null}
+                {S.productivityTarget !== "splh" ? <td className="py-1.5 pr-2 text-right tabular-nums">{d.binding === "closed" || d.byHpg === null ? "\u2014" : hoursLabel(d.byHpg)}</td> : null}
                 <td className="py-1.5 pr-2 text-right font-semibold tabular-nums">{d.binding === "closed" ? "\u2014" : hoursLabel(d.suggested)}</td>
                 <td className="py-1.5 pr-2">{d.binding === "closed" ? "Closed" : d.binding}</td>
                 <td className="py-1.5 pr-2 text-right tabular-nums">{d.scheduled ? hoursLabel(d.scheduled) : "\u2014"}</td>
@@ -343,7 +367,8 @@ export function HoursBudgetCard({ settings: S, onChange, plans }: { settings: C.
               <td className="py-1.5 pr-2">Week</td>
               <td className="py-1.5 pr-2 text-right tabular-nums">{money0(w.sales)}</td>
               <td className="py-1.5 pr-2 text-right tabular-nums">{hoursLabel(w.byPct)}</td>
-              <td className="py-1.5 pr-2 text-right tabular-nums">{hoursLabel(w.bySplh)}</td>
+              {S.productivityTarget !== "hpg" ? <td className="py-1.5 pr-2 text-right tabular-nums">{hoursLabel(w.bySplh)}</td> : null}
+              {S.productivityTarget !== "splh" ? <td className="py-1.5 pr-2 text-right tabular-nums">{w.byHpg === null ? "\u2014" : hoursLabel(w.byHpg)}</td> : null}
               <td className="py-1.5 pr-2 text-right tabular-nums">{hoursLabel(w.suggested)}</td>
               <td className="py-1.5 pr-2">{w.binding}</td>
               <td className="py-1.5 pr-2 text-right tabular-nums">{hoursLabel(w.scheduled ?? 0)}</td>

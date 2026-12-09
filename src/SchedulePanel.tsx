@@ -61,8 +61,8 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
 
   const exportAnalysis = () => {
     if (!a) return;
-    const rows = [["Day", "Date", "Hours of service", "Guests", "Sales", "Scheduled hourly hrs", "Manager hrs", "Training hrs", "Hrs at labor %", "Hrs at SPLH", "Suggested hrs", "Binds", "Over/under hrs", "Hourly labor $", "Labor % (day view)", "All-in labor %", "SPLH", "Rule-plan hrs", "Overtime hrs"]];
-    for (const d of [...a.days, a.week]) rows.push([d.day < 0 ? "Week" : C.DAYS[d.day], d.day < 0 ? "" : d.date, d.service, d.guests, d.sales, d.hourlyHours, d.mgmtHours, d.trainingHours, d.budget.byPct, d.budget.bySplh, d.budget.suggested, d.budget.binding, d.budget.variance ?? "", d.hourlyLabor, (d.laborPct * 100).toFixed(1), (d.allInPct * 100).toFixed(1), d.splh.toFixed(0), d.rulePlanHours, d.overtimeHours].map(String));
+    const rows = [["Day", "Date", "Hours of service", "Guests", "Sales", "Scheduled hourly hrs", "Manager hrs", "Training hrs", "Scheduled total hrs (all-in)", "Hrs at labor %", "Hrs at SPLH", "Hrs at labor hrs/guest", "Suggested hrs", "Binds", "Over/under hrs (budget scope)", "Hourly labor $", "All-in labor $", "Labor % (hourly-only)", "All-in labor %", "Labor hrs per guest (all-in)", "SPLH (all-in)", "Rule-plan hrs", "Overtime hrs"]];
+    for (const d of [...a.days, a.week]) rows.push([d.day < 0 ? "Week" : C.DAYS[d.day], d.day < 0 ? "" : d.date, d.service, d.guests, d.sales, d.hourlyHours, d.mgmtHours, d.trainingHours, d.totalHours, d.budget.byPct, d.budget.bySplh, d.budget.byHpg ?? "", d.budget.suggested, d.budget.binding, d.budget.variance ?? "", d.hourlyLabor, d.totalLabor, (d.sales > 0 ? (d.hourlyLabor / d.sales) * 100 : 0).toFixed(1), (d.allInPct * 100).toFixed(1), d.guests > 0 ? (d.totalHours / d.guests).toFixed(2) : "", d.totalHours > 0 ? (d.sales / d.totalHours).toFixed(0) : "", d.rulePlanHours, d.overtimeHours].map(String));
     download("schedule-analysis.csv", rows.map((r) => r.map((c) => (/[",]/.test(c) ? `"${c}"` : c)).join(",")).join("\n") + "\n");
   };
 
@@ -98,7 +98,7 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
       {a && schedule && w ? (
         <div className="mt-5" id="schedule-analysis">
           <div className="rounded-xl bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800/60">
-            <strong>{schedule.label}</strong> &middot; week of {dayDate(a.weekStart)} &middot; {schedule.shifts.length} shifts, {a.people.length} people &middot; Overtime rule: {a.rule} &middot; Targets: {pct(a.targets.laborPct)} {a.targets.excludeMgmt ? "day (excl. manager & training)" : "all-in"} labor, ${S.splhTarget} SPLH (edit in Suggested labor hours below)
+            <strong>{schedule.label}</strong> &middot; week of {dayDate(a.weekStart)} &middot; {schedule.shifts.length} shifts, {a.people.length} people &middot; Overtime rule: {a.rule} &middot; Targets: {pct(a.targets.laborPct)} {a.targets.excludeMgmt ? "hourly-only (excl. manager & training)" : "all-in (incl. manager & training)"} labor{a.targets.productivity !== "splh" ? `, ${a.targets.hoursPerGuest} labor hrs per guest` : ""}{a.targets.productivity !== "hpg" ? `, $${S.splhTarget} SPLH` : ""} (edit in Suggested labor hours below)
           </div>
 
           <h3 className="mt-4 text-sm font-semibold">Findings</h3>
@@ -119,7 +119,8 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
                   <th className="py-1 pr-2 font-medium">Binds</th>
                   <th className="py-1 pr-2 text-right font-medium">Over / under</th>
                   <th className="py-1 pr-2 text-right font-medium">Labor $</th>
-                  <th className="py-1 pr-2 text-right font-medium">Labor %</th>
+                  <th className="py-1 pr-2 text-right font-medium">All-in labor %</th>
+                  <th className="py-1 pr-2 text-right font-medium">Labor hrs / guest</th>
                   <th className="py-1 pr-2 text-right font-medium">SPLH</th>
                   <th className="py-1 pr-2 text-right font-medium">Rule plan</th>
                   <th className="py-1 text-right font-medium">Overtime</th>
@@ -139,15 +140,16 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
                       <td className="py-1.5 pr-2 text-right tabular-nums">{money0(d.sales)}</td>
                       <td className="py-1.5 pr-2 text-right tabular-nums">
                         {hoursLabel(a.targets.excludeMgmt ? d.hourlyHours : d.totalHours)}
-                        {a.targets.excludeMgmt ? <div className="text-[11px] font-normal text-zinc-500">+{hoursLabel(d.mgmtHours)} mgr{d.trainingHours ? ` +${hoursLabel(d.trainingHours)} trn` : ""}</div> : null}
+                        <div className="text-[11px] font-normal text-zinc-500">{a.targets.excludeMgmt ? <>+{hoursLabel(d.mgmtHours)} mgr{d.trainingHours ? ` +${hoursLabel(d.trainingHours)} trn` : ""}</> : <>incl. {hoursLabel(d.mgmtHours)} mgr{d.trainingHours ? `, ${hoursLabel(d.trainingHours)} trn` : ""}</>}</div>
                       </td>
                       <td className="py-1.5 pr-2 text-right tabular-nums">{d.budget.binding === "closed" ? "\u2014" : hoursLabel(d.budget.suggested)}
-                        {d.budget.binding !== "closed" ? <div className="text-[11px] font-normal text-zinc-500">{hoursLabel(d.budget.byPct)} @ labor % &middot; {hoursLabel(d.budget.bySplh)} @ SPLH</div> : null}
+                        {d.budget.binding !== "closed" ? <div className="text-[11px] font-normal text-zinc-500">{hoursLabel(d.budget.byPct)} @ labor %{a.targets.productivity !== "hpg" ? <> &middot; {hoursLabel(d.budget.bySplh)} @ SPLH</> : null}{d.budget.byHpg !== null ? <> &middot; {hoursLabel(d.budget.byHpg)} @ hrs/guest</> : null}</div> : null}
                       </td>
                       <td className="py-1.5 pr-2">{d.budget.binding === "closed" ? "Closed" : d.budget.binding}</td>
                       <td className="py-1.5 pr-2 text-right">{varBadge(d.budget)}</td>
                       <td className="py-1.5 pr-2 text-right tabular-nums">{money0(a.targets.excludeMgmt ? d.hourlyLabor : d.totalLabor)}</td>
-                      <td className="py-1.5 pr-2 text-right tabular-nums"><Badge kind={lp > a.targets.laborPct + 0.005 ? "over" : "ok"}>{pct(lp)}</Badge>{a.targets.excludeMgmt ? <div className="text-[11px] font-normal text-zinc-500">all-in {pct(d.allInPct)}</div> : null}</td>
+                      <td className="py-1.5 pr-2 text-right tabular-nums"><Badge kind={d.allInPct > (a.targets.excludeMgmt ? Infinity : a.targets.laborPct) + 0.005 ? "over" : "ok"}>{pct(d.allInPct)}</Badge><div className="text-[11px] font-normal text-zinc-500">hourly-only {pct(d.sales > 0 ? d.hourlyLabor / d.sales : 0)}</div></td>
+                      <td className="py-1.5 pr-2 text-right tabular-nums">{(() => { const h = a.targets.excludeMgmt ? d.hourlyHours : d.totalHours; const v = d.guests > 0 ? h / d.guests : 0; return a.targets.productivity !== "splh" && a.targets.hoursPerGuest > 0 ? <Badge kind={v > a.targets.hoursPerGuest + 0.005 ? "over" : "ok"}>{v.toFixed(2)}</Badge> : v.toFixed(2); })()}</td>
                       <td className="py-1.5 pr-2 text-right tabular-nums"><span className={d.splh < a.targets.splh ? "text-red-700 dark:text-red-400" : ""}>{money0(d.splh)}</span></td>
                       <td className="py-1.5 pr-2 text-right tabular-nums text-zinc-600 dark:text-zinc-400">{hoursLabel(d.rulePlanHours)}</td>
                       <td className="py-1.5 text-right">{d.overtimeHours > 0 ? <Badge kind="over">{hoursLabel(d.overtimeHours)}</Badge> : <span className="text-zinc-400">none</span>}</td>
@@ -158,7 +160,7 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
             </table>
           </div>
           <p className="mt-2 text-xs text-zinc-500">
-            Scheduled = {a.targets.excludeMgmt ? "hourly staff (manager and training shown under it), like the live day view" : "everyone"}. Suggested = the lower of hours at labor % and hours at SPLH. Labor % and SPLH are of your schedule at the wages in the file (tracker defaults where blank). Rule plan = the hours the tracker's own staffing rules (gaucho/server ratio, minimums, salad and dish) would schedule for the same guests.
+            Scheduled = {a.targets.excludeMgmt ? "hourly staff only (manager and training shown under it), like the live day view" : "everyone, all-in (manager and training included)"}. Suggested = the lowest of hours at the {a.targets.excludeMgmt ? "hourly-only" : "all-in"} labor % target{a.targets.productivity !== "hpg" ? ", hours at SPLH" : ""}{a.targets.productivity !== "splh" ? ` and guests \u00d7 ${a.targets.hoursPerGuest} labor hrs per guest` : ""}. Required (fixed) shifts in Staffing rules are part of the rule plan. Labor % and SPLH are of your schedule at the wages in the file (tracker defaults where blank). Rule plan = the hours the tracker's own staffing rules (gaucho/server ratio, minimums, salad and dish) would schedule for the same guests.
           </p>
 
           <h3 className="mt-5 text-sm font-semibold">Positions vs the staffing rules</h3>

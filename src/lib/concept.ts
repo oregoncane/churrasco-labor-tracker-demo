@@ -8,18 +8,17 @@ import { sanitizeSettings, type ServiceDay, type Settings, DEFAULT_SETTINGS } fr
 export const CONCEPT_LABEL = "Sample Churrascaria concept (week of Dec 7, 2026)";
 
 /**
- * Hours as given: Mon-Thu 4-9pm; Fri 11:30am-2pm and 4-9:30pm; Sat 11:30am-3pm and 4-9:30pm; Sun 11:30am-3pm
- * and 4-8pm. The tracker plans on whole hours, so half-hour edges are rounded OUT to the grid (11:30 -> 11am,
- * 9:30pm -> 10pm); guests are given for the hours open, so the rounding only shifts them slightly in time.
+ * Hours as given, exact to the half hour (grid index = hours after 10am): Mon-Thu 4-9pm; Fri 11:30am-2pm and
+ * 4-9:30pm; Sat 11:30am-3pm and 4-9:30pm; Sun 11:30am-3pm and 4-8pm. Partial hours are prorated.
  */
 export const CONCEPT_SERVICE: ServiceDay[] = [
   { lunch: null, dinner: [6, 11] }, // Mon 4-9pm
   { lunch: null, dinner: [6, 11] },
   { lunch: null, dinner: [6, 11] },
   { lunch: null, dinner: [6, 11] }, // Thu
-  { lunch: [1, 4], dinner: [6, 12] }, // Fri 11:30-2, 4-9:30
-  { lunch: [1, 5], dinner: [6, 12] }, // Sat 11:30-3, 4-9:30
-  { lunch: [1, 5], dinner: [6, 10] }, // Sun 11:30-3, 4-8
+  { lunch: [1.5, 4], dinner: [6, 11.5] }, // Fri 11:30-2, 4-9:30
+  { lunch: [1.5, 5], dinner: [6, 11.5] }, // Sat 11:30-3, 4-9:30
+  { lunch: [1.5, 5], dinner: [6, 10] }, // Sun 11:30-3, 4-8
 ];
 
 export function conceptSettings(base: Settings = DEFAULT_SETTINGS): Settings {
@@ -31,9 +30,32 @@ export function conceptSettings(base: Settings = DEFAULT_SETTINGS): Settings {
     // 90% full rodizio; the other 10%: 5% child rodizio, 2% comp child, 2% light picanha, 1% light lamb.
     coverMix: { child: 0.05, comp: 0.02, lightPicanha: 0.02, lightLamb: 0.01 },
     otState: "WA",
+    // Targets: 30% all-in labor (managers and training included) and 0.6 labor hours per guest.
+    targetPct: 0.3,
+    budgetExcludeMgmt: false,
+    hoursPerGuestTarget: 0.6,
+    productivityTarget: "hpg",
     guestOverrides: [],
+    hourShare: CONCEPT_HOUR_SHARE,
+    // Required shifts: Mon-Thu a cook 11am-4pm and a gaucho 3-6pm (prep/setup); Fri-Sun a cook and a gaucho 9am-3pm;
+    // a server on at every service open.
+    requiredShifts: [
+      { id: "req-cook-wd", position: "salad", days: [true, true, true, true, false, false, false], start: 1, end: 6, label: "Prep cook" },
+      { id: "req-gaucho-wd", position: "gaucho", days: [true, true, true, true, false, false, false], start: 5, end: 8, label: "Prep gaucho" },
+      { id: "req-cook-we", position: "salad", days: [false, false, false, false, true, true, true], start: -1, end: 5, label: "Prep cook" },
+      { id: "req-gaucho-we", position: "gaucho", days: [false, false, false, false, true, true, true], start: -1, end: 5, label: "Prep gaucho" },
+      { id: "req-open-server", position: "server", days: [true, true, true, true, true, true, true], start: 0, end: 4, openingServer: true, label: "Server at every service open" },
+    ],
+    // Opening manager: 11am Mon-Thu, 9am Fri-Sun.
+    managerStart: [1, 1, 1, 1, -1, -1, -1],
   });
 }
+
+/**
+ * Hourly arrival curve for the concept (share of the day's guests per grid hour, 10am ... 9pm): dinner
+ * ramps from the 4pm open, peaks 5-7pm and tapers to close; lunch on Fri-Sun keeps a midday bump.
+ */
+export const CONCEPT_HOUR_SHARE = [0, 0.04, 0.07, 0.05, 0.02, 0.01, 0.08, 0.18, 0.22, 0.17, 0.1, 0.06];
 
 export const CONCEPT_SCHEDULE_CSV = `employee,position,date,start,end,wage
 Manager A,Manager,2026-12-07,11:00am,10:00pm,
