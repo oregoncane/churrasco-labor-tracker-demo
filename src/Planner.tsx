@@ -51,9 +51,9 @@ function DayToggleRow({ label, value, onChange, note }: { label: string; value: 
   );
 }
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
+function Group({ title, children, className = "" }: { title: string; children: ReactNode; className?: string }) {
   return (
-    <fieldset className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700">
+    <fieldset className={`min-w-0 rounded-xl border border-zinc-200 p-3 dark:border-zinc-700 ${className}`}>
       <legend className="px-1 text-sm font-semibold">{title}</legend>
       {children}
     </fieldset>
@@ -173,7 +173,7 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Group title={`Guest forecast, ${S.guestsForOpenHours ? "for the hours you are open" : "full lunch-and-dinner day"} (${count(week)} a week, about ${count((week * 365) / 7 / 12)} a month)`}>
+        <Group className="lg:col-span-2" title={`Guest forecast, ${S.guestsForOpenHours ? "for the hours you are open" : "full lunch-and-dinner day"} (${count(week)} a week, about ${count((week * 365) / 7 / 12)} a month)`}>
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
             {C.DAY_SHORT.map((d, i) => (
               <Num key={d} label={d} value={S.guestsByDay[i]} step={5} onChange={(n) => set("guestsByDay", S.guestsByDay.map((x, j) => (j === i ? n : x)))} />
