@@ -4,6 +4,7 @@ import * as C from "./lib/churrasco";
 import { btn, btnSm, card, DataTable, field, hoursLabel, money, pct, Segmented } from "./ui";
 import { GuestAdjustments, HoursOfServiceGroup, OvertimeGroup, thisMonday } from "./ServicePanels";
 import { HourlyCurveGroup, RequiredShiftsGroup } from "./RequiredShifts";
+import { GuestTypesEditor } from "./GuestTypes";
 
 const fieldLabel = "mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400";
 const hint = "mt-1 text-sm text-zinc-600 dark:text-zinc-400";
@@ -182,6 +183,7 @@ export function RulesPanel({ settings: S, onChange }: { settings: C.Settings; on
             <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" aria-label="Guest numbers are for the hours I am open" checked={S.guestsForOpenHours} onChange={(e) => set("guestsForOpenHours", e.target.checked)} />
             <span><span className="font-medium">These are guests for the hours I&rsquo;m open</span><span className="block text-xs text-zinc-500">Off: the numbers are for a full 11am&ndash;10pm day and closing a service drops its guests. On: use them as-is (e.g. an average of 30 on a dinner-only Monday), spread across the open hours.</span></span>
           </label>
+          <GuestTypesEditor settings={S} onChange={onChange} />
         </Group>
         <Group title="Hourly wages (loaded)">
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">

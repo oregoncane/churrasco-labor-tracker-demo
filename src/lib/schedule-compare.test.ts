@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as C from "./churrasco";
-import { CONCEPT_SCHEDULE_CSV, conceptSettings } from "./concept";
+import { CONCEPT_SCHEDULE_CSV, conceptSettings, withConceptScenario } from "./concept";
 import { analyzeSchedule } from "./schedule-compare";
 import { mapPosition, parseScheduleCsv, parseTime, scheduleToCsv } from "./schedule-import";
 
@@ -53,11 +53,15 @@ describe("the sample concept", () => {
     expect(w.days[0].forecast.lunch).toBe(0); // dinner only Mon-Thu
     expect(w.days[4].forecast.lunch).toBeGreaterThan(0);
     expect(w.days[4].forecast.lunch + w.days[4].forecast.dinner).toBe(100);
-    expect(S.coverMix).toEqual({ child: 0.05, comp: 0.02, lightPicanha: 0.02, lightLamb: 0.01 });
-    expect(C.fullShare(S.coverMix)).toBeCloseTo(0.9);
+    // Preset: kids scenario (explicit kids/comp counts, adults at $85); the previous cover mix is a toggle.
+    expect(S.coverMix).toEqual({ child: 0, comp: 0, lightPicanha: 0, lightLamb: 0 });
+    expect(S.avgCheckOverride).toBe(85);
+    const M = withConceptScenario(S, "mix");
+    expect(M.coverMix).toEqual({ child: 0.05, comp: 0.02, lightPicanha: 0.02, lightLamb: 0.01 });
+    expect(C.fullShare(M.coverMix)).toBeCloseTo(0.9);
     expect(S.otState).toBe("WA");
     // Average food price: 90% x 69.95 + 5% x 34.98 + 2% x 0 + 2% x 46.95 + 1% x 45.95.
-    expect(C.avgCoverPrice(S, 8)).toBeCloseTo(0.9 * 69.95 + 0.05 * 34.98 + 0.02 * 46.95 + 0.01 * 45.95, 6);
+    expect(C.avgCoverPrice(M, 8)).toBeCloseTo(0.9 * 69.95 + 0.05 * 34.98 + 0.02 * 46.95 + 0.01 * 45.95, 6);
   });
   it("scheduled hours match the day totals printed on the schedule", () => {
     const a = analyzeSchedule(S, r.shifts);

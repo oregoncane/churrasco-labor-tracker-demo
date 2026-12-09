@@ -122,8 +122,8 @@ export default function ChurrascoDemo({ settings: S, day, onDay }: { settings: C
   const fcstGuests = fcst.arrivals;
   const scale = SCALES[scenario];
   const actGuests = fcstGuests.map((g, h) => Math.round(g * scale * PATTERN[h]));
-  const fcstSales = fcstGuests.map((g, h) => C.salesFor(S, g, h));
-  const actSales = actGuests.map((g, h) => C.salesFor(S, g, h));
+  const fcstSales = fcst.salesByHour;
+  const actSales = actGuests.map((g, h) => (fcstGuests[h] > 0 ? (fcst.salesByHour[h] * g) / fcstGuests[h] : C.salesFor(S, g, h)));
   const sumTo = (a: number[], from: number, to: number) => a.slice(from, to).reduce((x, y) => x + y, 0);
 
   const salesToDate = sumTo(actSales, 0, now);

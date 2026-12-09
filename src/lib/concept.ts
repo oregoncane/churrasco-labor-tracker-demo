@@ -27,8 +27,7 @@ export function conceptSettings(base: Settings = DEFAULT_SETTINGS): Settings {
     service: CONCEPT_SERVICE,
     guestsByDay: [30, 30, 30, 30, 100, 100, 60],
     guestsForOpenHours: true,
-    // 90% full rodizio; the other 10%: 5% child rodizio, 2% comp child, 2% light picanha, 1% light lamb.
-    coverMix: { child: 0.05, comp: 0.02, lightPicanha: 0.02, lightLamb: 0.01 },
+    // Guest mix and checks come from the scenario (CONCEPT_KIDS_SCENARIO / CONCEPT_MIX_SCENARIO).
     otState: "WA",
     // Targets: 30% all-in labor (managers and training included) and 0.6 labor hours per guest.
     targetPct: 0.3,
@@ -37,6 +36,7 @@ export function conceptSettings(base: Settings = DEFAULT_SETTINGS): Settings {
     productivityTarget: "hpg",
     guestOverrides: [],
     hourShare: CONCEPT_HOUR_SHARE,
+    ...CONCEPT_KIDS_SCENARIO,
     // Required shifts: Mon-Thu a cook 11am-4pm and a gaucho 3-6pm (prep/setup); Fri-Sun a cook and a gaucho 9am-3pm;
     // a server on at every service open.
     requiredShifts: [
@@ -133,3 +133,42 @@ Gaucho A,Gaucho,2026-12-13,5:00pm,9:00pm,
 Trainee A,Server training,2026-12-13,5:00pm,7:30pm,18.0
 Server D,Server/Waitstaff,2026-12-13,5:00pm,8:30pm,17.13
 `;
+
+export type ConceptScenario = "kids" | "mix";
+
+/**
+ * Concept preset: the 380 weekly guests INCLUDE 40 kids' rodizio ($39.98 = half-price rodizio $34.98 + $5
+ * drinks/dessert) and 20 comp children ($0); the other 320 are adults at $85 all-in. Kids are split over
+ * the days in proportion to 30/30/30/30/100/100/60 (largest remainder; comp ties Mon-Thu go Mon first).
+ */
+export const CONCEPT_KIDS_SCENARIO: Pick<Settings, "coverMix" | "avgCheckOverride" | "kidsRodizioByDay" | "compKidsByDay" | "kidsCheck"> = {
+  coverMix: { child: 0, comp: 0, lightPicanha: 0, lightLamb: 0 },
+  avgCheckOverride: 85,
+  kidsRodizioByDay: [3, 3, 3, 3, 11, 11, 6],
+  compKidsByDay: [2, 2, 2, 1, 5, 5, 3],
+  kidsCheck: 39.98,
+};
+
+/** Previous scenario: all 380 guests priced by the cover mix (90% full rodizio, 5% child rodizio, 2% comp child, 2% light picanha, 1% light lamb) + $14 add-ons, about $79.82 a guest. */
+export const CONCEPT_MIX_SCENARIO = {
+  coverMix: { child: 0.05, comp: 0.02, lightPicanha: 0.02, lightLamb: 0.01 },
+  avgCheckOverride: null,
+  kidsRodizioByDay: [0, 0, 0, 0, 0, 0, 0],
+  compKidsByDay: [0, 0, 0, 0, 0, 0, 0],
+  kidsCheck: 39.98,
+};
+
+/** Switch only the guest-mix / check part of the settings, leaving hours, staffing and targets alone. */
+export function withConceptScenario(s: Settings, scenario: ConceptScenario): Settings {
+  return sanitizeSettings({ ...s, ...(scenario === "kids" ? CONCEPT_KIDS_SCENARIO : CONCEPT_MIX_SCENARIO) });
+}
+
+/** Which concept scenario the settings match (null = custom). */
+export function conceptScenarioOf(s: Settings): ConceptScenario | null {
+  const same = (x: typeof CONCEPT_KIDS_SCENARIO) =>
+    (s.avgCheckOverride ?? null) === x.avgCheckOverride &&
+    (["child", "comp", "lightPicanha", "lightLamb"] as const).every((k) => Math.abs((s.coverMix?.[k] ?? 0) - x.coverMix[k]) < 1e-9) &&
+    x.kidsRodizioByDay.every((v, i) => (s.kidsRodizioByDay?.[i] ?? 0) === v) &&
+    x.compKidsByDay.every((v, i) => (s.compKidsByDay?.[i] ?? 0) === v);
+  return same(CONCEPT_KIDS_SCENARIO) ? "kids" : same(CONCEPT_MIX_SCENARIO) ? "mix" : null;
+}
