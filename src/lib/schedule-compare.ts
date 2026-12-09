@@ -55,7 +55,7 @@ export type ScheduleAnalysis = {
   rate: number;
   defaultRatePeople: string[];
   findings: string[];
-  targets: { laborPct: number; splh: number; hoursPerGuest: number; productivity: ProductivityTarget; excludeMgmt: boolean };
+  targets: { laborPct: number; splh: number; hoursPerGuest: number; productivity: ProductivityTarget; excludeMgmt: boolean; /** Managers are on a fixed weekly salary. */ salaried?: boolean; /** Labor hours per guest counts hourly staff only. */ hourlyHrsScope?: boolean };
 };
 
 /** The Monday on or before the earliest shift date. */
@@ -99,7 +99,10 @@ export function analyzeSchedule(S: C.Settings, imported: ImportedShift[], weekSt
   const priced = priceShifts(S, imported, weekStart);
   const plan = C.planWeek(S, weekStart);
   const policy = C.otPolicyOf(S);
-  const exclude = S.budgetExcludeMgmt;
+  // Salaried managers: hours and rates count hourly staff only; manager (and training) pay is fixed labor $ that
+  // still counts in the all-in labor % target. Otherwise the "leave manager & training out" setting decides.
+  const salaried = S.managerWeeklySalary !== null && S.managerWeeklySalary !== undefined;
+  const exclude = S.budgetExcludeMgmt || salaried;
   const kind = (s: PricedShift) => (s.mgmt ? "mgmt" : s.training ? "training" : "hourly");
 
   // Weekly pay per person (overtime by the state rule; managers are salaried = exempt).
@@ -146,7 +149,8 @@ export function analyzeSchedule(S: C.Settings, imported: ImportedShift[], weekSt
   // All-in: the average rate includes managers and training, so hours by labor % pays for everyone.
   const rated = exclude ? priced.filter((s) => kind(s) === "hourly") : priced;
   const rate = blendedRate(rated.map((s) => ({ hours: s.hours, rate: s.rate })), S.wages.server);
-  const t = C.budgetTargetsOf(S, exclude);
+  const t = C.budgetTargetsOf(S, exclude && !salaried);
+  const weekMgrHours = priced.filter((s) => kind(s) === "mgmt").reduce((a, s) => a + s.hours, 0);
 
   const days: DayAnalysis[] = C.DAYS.map((_, d) => {
     const dp = plan.days[d];
@@ -157,10 +161,12 @@ export function analyzeSchedule(S: C.Settings, imported: ImportedShift[], weekSt
     const mgmtHours = sum((s) => s.hours, "mgmt");
     const trainingHours = sum((s) => s.hours, "training");
     const hourlyLabor = sum((s) => s.hours * s.rate, "hourly") + (ot.kind.hourly ?? 0);
-    const mgmtLabor = sum((s) => s.hours * s.rate, "mgmt");
+    const mgmtLabor = salaried ? (weekMgrHours > 0 ? (S.managerWeeklySalary! * sum((s) => s.hours, "mgmt")) / weekMgrHours : 0) : sum((s) => s.hours * s.rate, "mgmt");
     const trainingLabor = sum((s) => s.hours * s.rate, "training") + (ot.kind.training ?? 0);
     const countedHours = exclude ? hourlyHours : hourlyHours + mgmtHours + trainingHours;
-    const budget = dayBudget({ label: C.DAY_SHORT[d], sales: dp.sales, guests: dp.guests, rate, scheduled: countedHours, closed: dp.closed && mine.length === 0 }, t);
+    const fixedCost = salaried ? mgmtLabor + trainingLabor : 0;
+    const fixedHours = salaried && S.hpgScope === "all" ? mgmtHours + trainingHours : 0;
+    const budget = dayBudget({ label: C.DAY_SHORT[d], sales: dp.sales, guests: dp.guests, rate, scheduled: countedHours, closed: dp.closed && mine.length === 0, fixedCost, fixedHours }, t);
     const totalLabor = hourlyLabor + mgmtLabor + trainingLabor;
     const totalHours = hourlyHours + mgmtHours + trainingHours;
     // Position coverage against the staffing rules.
@@ -207,7 +213,7 @@ export function analyzeSchedule(S: C.Settings, imported: ImportedShift[], weekSt
       overtimePremium: r2(ot.premium),
       budget,
       rulePlanHours: r2(exclude ? dp.lines.hourlyHours : dp.lines.totalHours),
-      laborPct: dp.sales > 0 ? (exclude ? hourlyLabor : hourlyLabor + trainingLabor + mgmtLabor) / dp.sales : 0,
+      laborPct: dp.sales > 0 ? (exclude && !salaried ? hourlyLabor : hourlyLabor + trainingLabor + mgmtLabor) / dp.sales : 0,
       allInPct: dp.sales > 0 ? totalLabor / dp.sales : 0,
       splh: countedHours > 0 ? dp.sales / countedHours : 0,
       allInSplh: totalHours > 0 ? dp.sales / totalHours : 0,
@@ -240,7 +246,7 @@ export function analyzeSchedule(S: C.Settings, imported: ImportedShift[], weekSt
     overtimePremium: r2(tot((d) => d.overtimePremium)),
     budget: wk,
     rulePlanHours: r2(tot((d) => d.rulePlanHours)),
-    laborPct: sales > 0 ? (exclude ? hourlyLabor : allLabor) / sales : 0,
+    laborPct: sales > 0 ? (exclude && !salaried ? hourlyLabor : allLabor) / sales : 0,
     allInPct: sales > 0 ? allLabor / sales : 0,
     splh: counted > 0 ? sales / counted : 0,
     allInSplh: tot((d) => d.totalHours) > 0 ? sales / tot((d) => d.totalHours) : 0,
@@ -255,7 +261,7 @@ export function analyzeSchedule(S: C.Settings, imported: ImportedShift[], weekSt
 
   const defaultRatePeople = people.filter((p) => !p.exempt && p.rateSource !== "from file").map((p) => p.name);
   const rule = C.otRuleOf(S);
-  const analysis: ScheduleAnalysis = { weekStart, days, week, people, rule, rate, defaultRatePeople, findings: [], targets: { ...t, hoursPerGuest: t.hoursPerGuest ?? 0, productivity: t.productivity ?? "splh", excludeMgmt: exclude } };
+  const analysis: ScheduleAnalysis = { weekStart, days, week, people, rule, rate, defaultRatePeople, findings: [], targets: { ...t, hoursPerGuest: t.hoursPerGuest ?? 0, productivity: t.productivity ?? "splh", excludeMgmt: exclude && !salaried, salaried, hourlyHrsScope: salaried && S.hpgScope === "hourly" } };
   analysis.findings = findingsFor(analysis, S);
   return analysis;
 }
@@ -270,15 +276,16 @@ export function findingsFor(a: ScheduleAnalysis, S: C.Settings): string[] {
   const out: string[] = [];
   const open = a.days.filter((d) => !d.closed || d.hourlyHours > 0);
   const w = a.week;
-  const schedWeek = a.targets.excludeMgmt ? w.hourlyHours : w.totalHours;
+  const hourlyScope = a.targets.excludeMgmt || !!a.targets.salaried;
+  const schedWeek = hourlyScope ? w.hourlyHours : w.totalHours;
   // 1. Week vs suggested.
   if (w.budget.suggested > 0) {
     const v = w.budget.variance ?? 0;
-    const scopeLabel = a.targets.excludeMgmt ? "hourly only, excl. manager & training" : "all-in, incl. manager & training";
+    const scopeLabel = a.targets.salaried ? `hourly staff only; managers salaried at ${money0(S.managerWeeklySalary ?? 0)}/week, fixed` : a.targets.excludeMgmt ? "hourly only, excl. manager & training" : "all-in, incl. manager & training";
     const prod = a.targets.productivity;
-    const prodText = [prod !== "hpg" ? `SPLH ${money0(w.splh)} vs ${money0(a.targets.splh)}` : "", prod !== "splh" && a.targets.hoursPerGuest > 0 ? `labor hours per guest ${hpg(schedWeek, w.guests)} vs ${a.targets.hoursPerGuest}` : ""].filter(Boolean).join("; ");
+    const prodText = [prod !== "hpg" ? `SPLH ${money0(w.splh)} vs ${money0(a.targets.splh)}` : "", prod !== "splh" && a.targets.hoursPerGuest > 0 ? `labor hours per guest ${hpg(a.targets.salaried && S.hpgScope === "all" ? w.totalHours : schedWeek, w.guests)} vs ${a.targets.hoursPerGuest}` : ""].filter(Boolean).join("; ");
     const bound = [w.budget.pctBoundDays ? `${w.budget.pctBoundDays} days bound by labor %` : "", w.budget.splhBoundDays ? `${w.budget.splhBoundDays} by SPLH` : "", w.budget.hpgBoundDays ? `${w.budget.hpgBoundDays} by labor hours per guest` : ""].filter(Boolean).join(", ");
-    out.push(`Week: ${hrs(schedWeek)} scheduled (${scopeLabel}) vs ${hrs(w.budget.suggested)} suggested (${bound}): ${v > 0 ? `${hrs(v)} over` : `${hrs(-v)} under`}. Labor is ${pct1(w.laborPct)} of sales against a ${pct1(a.targets.laborPct)} ${a.targets.excludeMgmt ? "hourly-only" : "all-in"} target${prodText ? `; ${prodText}` : ""}.`);
+    out.push(`Week: ${hrs(schedWeek)} scheduled (${scopeLabel}) vs ${hrs(w.budget.suggested)} suggested (${bound}): ${v > 0 ? `${hrs(v)} over` : `${hrs(-v)} under`}. Labor is ${pct1(w.laborPct)} of sales against a ${pct1(a.targets.laborPct)} ${a.targets.excludeMgmt ? "hourly-only" : "all-in"} target${a.targets.salaried ? " (managers' fixed salary included)" : ""}${prodText ? `; ${prodText}` : ""}.`);
   }
   // 2. Biggest over / under days.
   const ranked = open.filter((d) => d.budget.variance !== null && d.budget.binding !== "closed").sort((x, y) => (y.budget.variance ?? 0) - (x.budget.variance ?? 0));
@@ -306,7 +313,7 @@ export function findingsFor(a: ScheduleAnalysis, S: C.Settings): string[] {
   const o = worst("over");
   if (o.length) out.push(`Extra vs the staffing rules (including time before setup and after close): ${o.map((r) => `${r.pos} ${r.day} (${hrs(r.v)})`).join(", ")}.`);
   const mg = a.week.positions.find((p) => p.position === "manager");
-  if (mg && mg.scheduled > 0 && mg.outside > 3) out.push(`Managers are scheduled ${hrs(mg.scheduled)} against ${hrs(mg.needed)} of open-hours coverage, with ${hrs(mg.outside)} outside service hours; a salaried manager doesn't change labor % in the hourly view but is ${money0(a.week.mgmtLabor)} at the default rate in the all-in figure.`);
+  if (mg && mg.scheduled > 0 && mg.outside > 3) out.push(`Managers are scheduled ${hrs(mg.scheduled)} against ${hrs(mg.needed)} of open-hours coverage, with ${hrs(mg.outside)} outside service hours; ${a.targets.salaried ? `salaried at ${money0(a.week.mgmtLabor)} a week, fixed (not reducible), and it counts in the all-in labor %.` : `a salaried manager doesn't change labor % in the hourly view but is ${money0(a.week.mgmtLabor)} at the default rate in the all-in figure.`}`);
   if (a.defaultRatePeople.length) out.push(`${a.defaultRatePeople.join(", ")} ${a.defaultRatePeople.length === 1 ? "has" : "have"} no wage in the file, so the tracker's default rate is used.`);
   void S;
   return out;

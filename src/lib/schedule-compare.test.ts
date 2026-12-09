@@ -86,8 +86,29 @@ describe("the sample concept", () => {
     expect(mgr).toHaveLength(2);
     expect(mgr.every((p) => p.hours === 52 && p.overtime === 12)).toBe(true);
   });
-  it("suggests the lower of all-in labor % and labor hrs per guest, compares, and checks positions against the rules", () => {
+  it("salaried managers: fixed weekly pay in the all-in %, hours budget on hourly staff only", () => {
+    expect(S.managerWeeklySalary).toBe(3744);
     const a = analyzeSchedule(S, r.shifts);
+    expect(a.targets.salaried).toBe(true);
+    expect(a.targets.excludeMgmt).toBe(false);
+    expect(a.week.mgmtLabor).toBeCloseTo(3744, 1);
+    expect(a.week.mgmtHours).toBeCloseTo(104, 1);
+    // Day pay follows manager hours; the week's all-in % includes the fixed pay.
+    expect(a.days[0].mgmtLabor).toBeCloseTo((3744 * 11) / 104, 1);
+    expect(a.week.allInPct).toBeCloseTo(a.week.totalLabor / a.week.sales, 4);
+    for (const d of a.days) {
+      // Hours are hourly staff only; hours per guest binds on hourly hours; labor % pays for the fixed salary first.
+      expect(d.budget.scheduled).toBeCloseTo(d.hourlyHours, 0);
+      expect(d.budget.byHpg).toBeCloseTo(d.guests * 0.6, 1);
+      expect(d.budget.laborDollars).toBeCloseTo(Math.max(0, d.sales * 0.3 - d.mgmtLabor - d.trainingLabor), 1);
+    }
+    // Hours per guest on everyone: manager and training hours come off the allowance.
+    const all = analyzeSchedule(C.sanitizeSettings({ ...S, hpgScope: "all" }), r.shifts);
+    expect(all.days[4].budget.byHpg).toBeCloseTo(Math.max(0, 100 * 0.6 - all.days[4].mgmtHours - all.days[4].trainingHours), 1);
+  });
+  it("suggests the lower of all-in labor % and labor hrs per guest, compares, and checks positions against the rules", () => {
+    const K = withConceptScenario(S, "kids");
+    const a = analyzeSchedule(K, r.shifts);
     expect(a.targets.excludeMgmt).toBe(false);
     expect(a.targets.productivity).toBe("hpg");
     for (const d of a.days) {

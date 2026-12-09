@@ -55,7 +55,7 @@ export function compareHours(suggested: number, scheduled: number): "over" | "un
 }
 
 export function dayBudget(
-  input: { label: string; sales: number; rate: number; fixedCost?: number; scheduled?: number | null; closed?: boolean; guests?: number },
+  input: { label: string; sales: number; rate: number; fixedCost?: number; /** Hours already used by fixed (salaried) staff; they come off the hours-per-guest allowance. */ fixedHours?: number; scheduled?: number | null; closed?: boolean; guests?: number },
   t: BudgetTargets,
 ): DayBudget {
   const sales = Math.max(0, input.sales);
@@ -68,7 +68,7 @@ export function dayBudget(
   const byPct = input.rate > 0 ? laborDollars / input.rate : 0;
   const bySplh = usesSplh(t) && t.splh > 0 ? sales / t.splh : Number.POSITIVE_INFINITY;
   const guests = Math.max(0, input.guests ?? 0);
-  const byHpg = usesHpg(t) ? guests * (t.hoursPerGuest ?? 0) : null;
+  const byHpg = usesHpg(t) ? Math.max(0, guests * (t.hoursPerGuest ?? 0) - (input.fixedHours ?? 0)) : null;
   const options: { binding: Binding; hours: number }[] = [{ binding: "labor %", hours: byPct }, { binding: "SPLH", hours: bySplh }];
   if (byHpg !== null) options.push({ binding: "hrs/guest", hours: byHpg });
   // Ties go to labor %, then SPLH.

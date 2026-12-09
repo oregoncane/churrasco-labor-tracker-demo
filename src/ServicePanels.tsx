@@ -281,7 +281,7 @@ export function HoursBudgetCard({ settings: S, onChange, plans }: { settings: C.
     <section id="hours-budget" className={`${card} scroll-mt-4`} aria-labelledby="hb-h">
       <h2 id="hb-h" className="text-lg font-semibold">Suggested labor hours</h2>
       <p className={hint}>
-        The hours each day can carry and still meet your <strong>{pct(b.laborPct)} {b.excludeMgmt ? "hourly-only (excl. manager & training)" : "all-in (incl. manager & training)"} labor % target</strong> and your productivity target{prodLabel}: hours at labor % = sales &times; {pct(b.laborPct)} &divide; {money(b.rate)}/hr average rate{b.excludeMgmt ? " of hourly staff" : " of everyone, managers and training included"}. The lowest one is suggested (it &ldquo;binds&rdquo;), then compared with the hours the Schedule Builder scheduled.
+        The hours each day can carry and still meet your <strong>{pct(b.laborPct)} {b.excludeMgmt ? "hourly-only (excl. manager & training)" : "all-in (incl. manager & training)"} labor % target</strong> and your productivity target{prodLabel}: hours at labor % = {b.salaried ? <>(sales &times; {pct(b.laborPct)} &minus; the managers&rsquo; fixed salary and training pay)</> : <>sales &times; {pct(b.laborPct)}</>} &divide; {money(b.rate)}/hr average rate{b.excludeMgmt || b.salaried ? " of hourly staff" : " of everyone, managers and training included"}. The lowest one is suggested (it &ldquo;binds&rdquo;), then compared with the hours the Schedule Builder scheduled.
       </p>
       <div className="mt-3 grid gap-3 sm:grid-cols-3">
         <label className="text-sm">
@@ -311,8 +311,32 @@ export function HoursBudgetCard({ settings: S, onChange, plans }: { settings: C.
             </span>
           </label>
         ) : null}
+        <div className="rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-700 sm:col-span-3" id="manager-salary">
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" aria-label="Managers are salaried" checked={S.managerWeeklySalary !== null} onChange={(e) => set("managerWeeklySalary", e.target.checked ? Math.round(C.planWeek(S, thisMonday()).days.reduce((a, d) => a + d.lines.manager, 0)) : null)} />
+            <span>
+              <span className="font-medium">Managers are salaried (fixed weekly pay)</span>
+              <span className="block text-xs text-zinc-500">Their pay is one fixed weekly amount (spread over the days by manager hours). It counts in the all-in labor %, but their hours are not part of the hour budget and can&rsquo;t be cut for savings.</span>
+            </span>
+          </label>
+          {S.managerWeeklySalary !== null ? (
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+              <label className="text-sm">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">Managers&rsquo; total weekly salary</span>
+                <span className="flex items-center gap-1"><span className="text-zinc-500">$</span><input type="number" step={50} min={0} aria-label="Managers weekly salary" className={field} value={S.managerWeeklySalary} onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n) && n >= 0) set("managerWeeklySalary", n); }} /></span>
+              </label>
+              <label className="text-sm">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">Labor hours per guest applies to</span>
+                <select aria-label="Labor hours per guest applies to" className={field} value={S.hpgScope} onChange={(e) => set("hpgScope", e.target.value as "hourly" | "all")}>
+                  <option value="hourly">Hourly staff only (managers excluded)</option>
+                  <option value="all">Everyone (manager and training hours come off the allowance)</option>
+                </select>
+              </label>
+            </div>
+          ) : null}
+        </div>
         <label className="flex items-start gap-2 text-sm sm:col-span-3">
-          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" aria-label="Labor % target is hourly-only (leave manager and training out)" checked={S.budgetExcludeMgmt} onChange={(e) => set("budgetExcludeMgmt", e.target.checked)} />
+          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-600" aria-label="Labor % target is hourly-only (leave manager and training out)" disabled={S.managerWeeklySalary !== null} checked={S.budgetExcludeMgmt && S.managerWeeklySalary === null} onChange={(e) => set("budgetExcludeMgmt", e.target.checked)} />
           <span>
             <span className="font-medium">Labor % target is hourly-only (leave manager &amp; training out)</span>
             <span className="block text-xs text-zinc-500">
@@ -323,7 +347,7 @@ export function HoursBudgetCard({ settings: S, onChange, plans }: { settings: C.
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Metric label="Suggested hours (week)" value={hoursLabel(w.suggested)} detail={[w.pctBoundDays ? `labor % binds ${w.pctBoundDays} days` : "", w.splhBoundDays ? `SPLH ${w.splhBoundDays}` : "", w.hpgBoundDays ? `hrs/guest ${w.hpgBoundDays}` : ""].filter(Boolean).join(", ")} />
-        <Metric label="Scheduled hours" value={hoursLabel(w.scheduled ?? 0)} detail={b.excludeMgmt ? "hourly staff only" : "everyone"} />
+        <Metric label="Scheduled hours" value={hoursLabel(w.scheduled ?? 0)} detail={b.excludeMgmt || b.salaried ? "hourly staff only" : "everyone"} />
         <Metric label="Over / under" value={`${(w.variance ?? 0) > 0 ? "+" : ""}${hoursLabel(w.variance ?? 0)}`} detail={w.status === "over" ? "trim hours" : w.status === "under" ? "room to add hours" : "on budget"} tone={w.status === "over" ? "danger" : w.status === "under" ? "warning" : "success"} />
         <Metric label="Labor $ allowed" value={money0(w.laborDollars)} detail={`at ${pct(b.laborPct)} of ${money0(w.sales)}`} />
       </div>

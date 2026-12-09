@@ -150,6 +150,28 @@ export type Settings = {
   kidsCheck: number;
   /** Average all-in spend per adult / other guest. null = rodizio price, cover mix and add-ons. */
   avgCheckOverride: number | null;
+  /**
+   * Lunch guests per weekday (Monday first) when the day's guests are split between lunch and dinner;
+   * dinner gets the rest. null = split by the hourly curve. Ignored when only one service is open.
+   */
+  lunchGuestsByDay: (number | null)[];
+  /**
+   * Adult lunch rodizio price per weekday (null = same as dinner). Adults at lunch pay this price plus the same
+   * drinks/dessert add-on that dinner implies (the adult average check minus the dinner rodizio price); kids at lunch
+   * pay half this price (to the cent) plus the same kids' add-on as at dinner.
+   */
+  lunchRodizioByDay: (number | null)[];
+  /**
+   * Managers are salaried: their pay is this fixed weekly amount (spread over the days by manager hours), it
+   * counts in all-in labor % but not in the hour budget, and their hours can't be cut. null = hourly rate x hours.
+   */
+  managerWeeklySalary: number | null;
+  /** With salaried managers: the labor-hours-per-guest target covers hourly staff only, or everyone (managers and training hours come off it). */
+  hpgScope: "hourly" | "all";
+  /** The builder counts required shifts toward the floor staffing where they overlap (a setup gaucho is one of the two on at open). */
+  requiredCoverage: boolean;
+  /** Gauchos, servers, hosts, bussers and the dishwasher also work the setup hour before each service (off: they start at open). */
+  floorSetup: boolean;
 };
 
 export type RequiredShift = {
@@ -314,6 +336,12 @@ export const DEFAULT_SETTINGS: Settings = {
   compKidsByDay: DAYS.map(() => 0),
   kidsCheck: 39.98,
   avgCheckOverride: null,
+  lunchGuestsByDay: DAYS.map(() => null),
+  lunchRodizioByDay: DAYS.map(() => null),
+  managerWeeklySalary: null,
+  hpgScope: "hourly",
+  requiredCoverage: false,
+  floorSetup: true,
 };
 
 const clampInt = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(Number.isFinite(n) ? n : lo)));
@@ -368,7 +396,11 @@ export type DayForecast = {
   salesByHour: number[];
   /** Guest types in the day (inside the total): adults/other, kids' rodizio, comp children. */
   types: { adults: number; kids: number; comp: number };
+  /** The same split, guests and sales for each service (lunch = grid hours before 4pm, dinner = 4pm on). */
+  service: { lunch: ServiceTypes; dinner: ServiceTypes };
 };
+
+export type ServiceTypes = { guests: number; adults: number; kids: number; comp: number; sales: number; adultCheck: number; kidsCheck: number };
 
 /** Spread guests by share x the fraction of each hour that is open (partial hours get a partial share). */
 function spread(guests: number, share: number[], weight: (h: number) => number): number[] {
@@ -377,12 +409,42 @@ function spread(guests: number, share: number[], weight: (h: number) => number):
   return guestsByHour(guests, m);
 }
 
+const cents = (n: number) => Math.round(n * 100 + 1e-6) / 100;
+
+/** Split `n` over parts in proportion to `weights` as whole numbers (largest remainder; ties go to the later part). */
+function splitWhole(n: number, weights: number[]): number[] {
+  const tot = weights.reduce((a, b) => a + b, 0);
+  if (n <= 0 || tot <= 0) return weights.map(() => 0);
+  const raw = weights.map((w) => (n * w) / tot);
+  const out = raw.map(Math.floor);
+  let left = n - out.reduce((a, b) => a + b, 0);
+  const order = raw.map((r, i) => ({ i, f: r - Math.floor(r) })).sort((a, b) => b.f - a.f || b.i - a.i);
+  for (let k = 0; left > 0 && k < order.length; k++, left--) out[order[k].i] += 1;
+  return out;
+}
+
+/** Adult and kids' checks at a grid hour (lunch hours use that day's lunch rodizio price when set). */
+export function adultCheckAt(s: Settings, day: number, h: number): number {
+  const override = s.avgCheckOverride;
+  const lunch = h < PM_START ? s.lunchRodizioByDay?.[day] : null;
+  const base = override ?? salesFor(s, 1, h);
+  if (lunch === null || lunch === undefined) return base;
+  return base + (lunch - (override !== null ? s.rodizioPrice : priceAt(s, h))) * (override !== null ? 1 : fullShare(s.coverMix ?? NO_MIX));
+}
+export function kidsCheckAt(s: Settings, day: number, h: number): number {
+  const lunch = h < PM_START ? s.lunchRodizioByDay?.[day] : null;
+  const k = Math.max(0, s.kidsCheck ?? 0);
+  if (lunch === null || lunch === undefined) return k;
+  return cents(lunch / 2) + (k - cents(s.rodizioPrice / 2));
+}
+
 /**
- * Split a day's (adjusted) arrivals into adults/other, kids' rodizio and comp children, and price each
- * hour. The kid counts are for the day's forecast guests `baseGuests`; if adjustments changed the day's
- * total, kids scale with it. Kids are spread over hours in proportion to all arrivals.
+ * Split a day's (adjusted) arrivals into adults/other, kids' rodizio and comp children for each service, and
+ * price each hour. The kid counts are for the day's forecast guests `baseGuests`; if adjustments changed the
+ * day's total, kids scale with it. Kids and comp children are split between lunch and dinner in proportion to
+ * the guests in each (whole children), then spread over each service's hours in proportion to arrivals.
  */
-function guestTypes(s: Settings, day: number, arrivals: number[], baseGuests: number): Pick<DayForecast, "salesByHour" | "types"> {
+function guestTypes(s: Settings, day: number, arrivals: number[], baseGuests: number): Pick<DayForecast, "salesByHour" | "types" | "service"> {
   const total = arrivals.reduce((a, b) => a + b, 0);
   const scale = baseGuests > 0 ? total / baseGuests : 1;
   let kids = Math.round(Math.max(0, s.kidsRodizioByDay?.[day] ?? 0) * scale);
@@ -392,16 +454,31 @@ function guestTypes(s: Settings, day: number, arrivals: number[], baseGuests: nu
     kids = Math.floor(kids * f);
     comp = Math.min(total - kids, Math.round(comp * f));
   }
-  const adults = total - kids - comp;
-  const kidShare = total > 0 ? kids / total : 0;
-  const compShare = total > 0 ? comp / total : 0;
-  const override = s.avgCheckOverride;
+  const inLunch = (h: number) => h < PM_START;
+  const gL = arrivals.reduce((a, x, h) => a + (inLunch(h) ? x : 0), 0);
+  const gD = total - gL;
+  const [kL, kD] = splitWhole(kids, [gL, gD]);
+  const [cL, cD] = splitWhole(comp, [gL, gD]);
+  const shareOf = (lunch: boolean) => {
+    const g = lunch ? gL : gD;
+    const k = lunch ? kL : kD;
+    const c = lunch ? cL : cD;
+    return { g, k, c, kidShare: g > 0 ? k / g : 0, compShare: g > 0 ? c / g : 0 };
+  };
+  const sh = { lunch: shareOf(true), dinner: shareOf(false) };
   const salesByHour = arrivals.map((a, h) => {
-    const adultCheck = override ?? salesFor(s, 1, h);
+    const x = inLunch(h) ? sh.lunch : sh.dinner;
     // With no override, comp children inside the cover mix are already priced by salesFor.
-    return a * (1 - kidShare - compShare) * adultCheck + a * kidShare * Math.max(0, s.kidsCheck ?? 0);
+    return a * (1 - x.kidShare - x.compShare) * adultCheckAt(s, day, h) + a * x.kidShare * kidsCheckAt(s, day, h);
   });
-  return { salesByHour, types: { adults, kids, comp } };
+  const svc = (lunch: boolean): ServiceTypes => {
+    const x = shareOf(lunch);
+    const sales = salesByHour.reduce((a, v, h) => a + (inLunch(h) === lunch ? v : 0), 0);
+    const h0 = arrivals.findIndex((a, h) => inLunch(h) === lunch && a > 0);
+    const hh = h0 < 0 ? (lunch ? 2 : 8) : h0;
+    return { guests: x.g, adults: x.g - x.k - x.c, kids: x.k, comp: x.c, sales, adultCheck: adultCheckAt(s, day, hh), kidsCheck: kidsCheckAt(s, day, hh) };
+  };
+  return { salesByHour, types: { adults: total - kids - comp, kids, comp }, service: { lunch: svc(true), dinner: svc(false) } };
 }
 
 /**
@@ -417,6 +494,13 @@ export function dayForecast(s: Settings, day: number, date?: string): DayForecas
   const openShare = share.reduce((a, x, h) => a + x * openFraction(s, day, h), 0);
   const g = s.guestsForOpenHours ? Math.round(s.guestsByDay[day] ?? 0) : total > 0 ? Math.round(((s.guestsByDay[day] ?? 0) * openShare) / total) : 0;
   let arrivals = spread(g, share, (h) => openFraction(s, day, h));
+  const lunchSet = s.lunchGuestsByDay?.[day];
+  if (lunchSet !== null && lunchSet !== undefined && sv.lunch && sv.dinner) {
+    const L = Math.min(Math.max(0, lunchSet), g);
+    const lunchArr = spread(L, share, (h) => (h < PM_START ? openFraction(s, day, h) : 0));
+    const dinnerArr = spread(g - L, share, (h) => (h >= PM_START ? openFraction(s, day, h) : 0));
+    arrivals = lunchArr.map((x, h) => x + dinnerArr[h]);
+  }
   const part = (a: number[], am: boolean) => a.reduce((x, y, h) => x + ((h < PM_START) === am ? y : 0), 0);
   const base = { lunch: part(arrivals, true), dinner: part(arrivals, false) };
   const mine = (s.guestOverrides ?? []).filter((o) => o.date === iso);
@@ -498,6 +582,11 @@ export function slotStaffingNeed(s: Settings, day: number, guests: number[]): Re
     const h = Math.floor(i / SLOTS_PER_HOUR);
     const g = guests[h] ?? 0;
     const setup = kinds[i] === "setup";
+    if (setup && s.floorSetup === false) {
+      need.salad[i] = am && i / SLOTS_PER_HOUR < am.end ? s.saladAm : s.saladPm;
+      need.manager[i] = 1;
+      continue;
+    }
     need.gaucho[i] = (setup ? s.minGauchos : gauchosFor(s, g)) + (wk ? s.weekendExtraGauchos : 0);
     need.server[i] = (setup ? s.minServers : serversFor(s, g)) + (wk ? s.weekendExtraServers : 0);
     need.host[i] = !setup && toggleOn(s.host, day) ? 1 : 0;
@@ -603,12 +692,19 @@ export function buildDaySchedule(s: Settings, day: number, date?: string): Shift
   // Shifts never run past the state's daily overtime line (maxShiftFor).
   const slotNeed = slotStaffingNeed(s, day, guests);
   // Built on 15-minute slots so quarter-hour service edges (11:30 open, 9:30 close) are exact.
+  // With "required shifts count toward coverage", a required setup shift on the floor is one of the people the ratio asks for.
+  const reqSpans = (p: PositionId) => (s.requiredCoverage ? (s.requiredShifts ?? []).filter((r) => !r.openingServer && r.days[day] && r.position === p) : []);
   const part = (p: PositionId, span: Span | null) => {
     if (!span) return [];
     const a = Math.round(span.start * SLOTS_PER_HOUR);
     const b = Math.round(span.end * SLOTS_PER_HOUR);
     const len = span.end - span.start;
-    return shiftsFromNeed(slotNeed[p].slice(a, b), Math.min(s.minShiftHours, len) * SLOTS_PER_HOUR, maxShiftFor(s, s.wages[p]) * SLOTS_PER_HOUR).map((x) => ({
+    const rs = reqSpans(p);
+    const need = slotNeed[p].slice(a, b).map((n, i) => {
+      const t = (a + i + 0.5) / SLOTS_PER_HOUR;
+      return Math.max(0, n - rs.filter((r) => r.start <= t && r.end > t).length);
+    });
+    return shiftsFromNeed(need, Math.min(s.minShiftHours, len) * SLOTS_PER_HOUR, maxShiftFor(s, s.wages[p]) * SLOTS_PER_HOUR).map((x) => ({
       start: (x.start + a) / SLOTS_PER_HOUR,
       end: (x.end + a) / SLOTS_PER_HOUR,
     }));
@@ -616,8 +712,9 @@ export function buildDaySchedule(s: Settings, day: number, date?: string): Shift
   for (const p of SPLIT_POSITIONS) {
     for (const span of [...part(p, amSpan), ...part(p, pmSpan)]) add(p, span);
   }
-  if (amSpan) for (let i = 0; i < s.saladAm; i++) add("salad", { ...amSpan });
-  if (pmSpan) for (let i = 0; i < s.saladPm; i++) add("salad", { ...pmSpan });
+  const saladCovered = (span: Span) => reqSpans("salad").some((r) => r.start <= span.start && r.end >= span.end);
+  if (amSpan && !saladCovered(amSpan)) for (let i = 0; i < s.saladAm; i++) add("salad", { ...amSpan });
+  if (pmSpan && !saladCovered(pmSpan)) for (let i = 0; i < s.saladPm; i++) add("salad", { ...pmSpan });
   if (amSpan) add("manager", { ...amSpan }, { mgmt: true, name: "Manager (AM)" });
   if (pmSpan) add("manager", { ...pmSpan }, { mgmt: true, name: "Manager (PM)" });
   if (toggleOn(s.trainee, day) && pmSpan) {
@@ -803,10 +900,14 @@ export function planWeek(s: Settings, weekStart = BASE_WEEK): WeekPlan {
       who.days.push({ date, hours });
     }
   }
+  const weekMgrHours = dated.reduce((a, { shifts }) => a + laborLines(shifts, NO_OT).managerHours, 0);
   const days: DayPlan[] = dated.map(({ d, date, shifts }) => {
     const f = dayForecast(s, d, date);
     const sales = f.salesByHour.reduce((a, x) => a + x, 0);
     const lines = laborLines(shifts, NO_OT);
+    // Salaried managers: a fixed weekly amount, spread over the days by manager hours.
+    if (s.managerWeeklySalary !== null && s.managerWeeklySalary !== undefined) lines.manager = weekMgrHours > 0 ? (s.managerWeeklySalary * lines.managerHours) / weekMgrHours : 0;
+    lines.total = lines.hourly + lines.manager + lines.training;
     const guests = f.arrivals.reduce((a, b) => a + b, 0);
     return { day: d, date, closed: f.closed, forecast: f, guests, sales, lines, gauchoHours: gauchoHoursOf(shifts), dayPct: sales > 0 ? lines.hourly / sales : 0, allInPct: sales > 0 ? lines.total / sales : 0, shifts };
   });
@@ -831,7 +932,7 @@ export function dayPlan(s: Settings, day: number, date?: string): DayPlan {
 
 /* ------------------------------------------------- suggested labor hours */
 
-export type HoursBudget = { days: (DayBudget & { lunch: DayBudget; dinner: DayBudget })[]; week: ReturnType<typeof weekBudget>; rate: number; laborPct: number; splh: number; hoursPerGuest: number; productivity: ProductivityTarget; excludeMgmt: boolean };
+export type HoursBudget = { days: (DayBudget & { lunch: DayBudget; dinner: DayBudget })[]; week: ReturnType<typeof weekBudget>; rate: number; laborPct: number; splh: number; hoursPerGuest: number; productivity: ProductivityTarget; excludeMgmt: boolean; /** Managers are on a fixed weekly salary: hours count hourly staff only; manager pay is fixed labor $ in the all-in %. */ salaried: boolean };
 
 /** The budget targets for the chosen scope: hourly-only (day target) or all-in (all-in target). */
 export const budgetTargetsOf = (s: Pick<Settings, "dayTargetPct" | "targetPct" | "splhTarget" | "hoursPerGuestTarget" | "productivityTarget">, excludeMgmt: boolean) => ({
@@ -847,12 +948,18 @@ export const budgetTargetsOf = (s: Pick<Settings, "dayTargetPct" | "targetPct" |
  * training left out (the default, like the live day view) it uses the day target, hourly staff's average
  * rate and hourly hours; otherwise the all-in target and everyone.
  */
-export function hoursBudget(s: Settings, plans: DayPlan[], excludeMgmt = s.budgetExcludeMgmt): HoursBudget {
+export function hoursBudget(s: Settings, plans: DayPlan[], excludeMgmtIn = s.budgetExcludeMgmt): HoursBudget {
+  // Salaried managers: the budget counts hourly staff only; manager and training pay are fixed labor $ that
+  // still count toward the all-in labor % target.
+  const salaried = s.managerWeeklySalary !== null && s.managerWeeklySalary !== undefined;
+  const excludeMgmt = excludeMgmtIn || salaried;
   const counted = (sh: Shift) => !sh.onCall && !(excludeMgmt && isExcluded(sh));
   const all = plans.flatMap((p) => p.shifts.filter(counted));
   const rate = blendedRate(all.map((sh) => ({ hours: shiftHours(sh), rate: sh.wage })), s.wages.server);
-  const t = budgetTargetsOf(s, excludeMgmt);
+  const t = budgetTargetsOf(s, excludeMgmtIn && !salaried);
   const days = plans.map((p) => {
+    const fixedCost = salaried ? p.lines.manager + p.lines.training : 0;
+    const fixedHours = salaried && s.hpgScope === "all" ? p.lines.managerHours + p.lines.trainingHours : 0;
     const { am, pm } = serviceParts(s, p.day);
     const sh = p.shifts.filter(counted);
     const salesIn = (lunch: boolean) => p.forecast.salesByHour.reduce((a, g, h) => a + ((h < PM_START) === lunch ? g : 0), 0);
@@ -863,12 +970,12 @@ export function hoursBudget(s: Settings, plans: DayPlan[], excludeMgmt = s.budge
     const label = `${DAY_SHORT[p.day]}`;
     const scheduled = sh.reduce((a, x) => a + shiftHours(x), 0);
     return {
-      ...dayBudget({ label, sales: p.sales, guests: p.guests, rate, scheduled, closed: p.closed }, t),
-      lunch: dayBudget({ label: "Lunch", sales: salesIn(true), guests: guestsIn(true), rate, scheduled: hoursIn(0, lunchEnd), closed: !am }, t),
-      dinner: dayBudget({ label: "Dinner", sales: salesIn(false), guests: guestsIn(false), rate, scheduled: hoursIn(lunchEnd, CLOSE), closed: !pm }, t),
+      ...dayBudget({ label, sales: p.sales, guests: p.guests, rate, scheduled, closed: p.closed, fixedCost, fixedHours }, t),
+      lunch: dayBudget({ label: "Lunch", sales: salesIn(true), guests: guestsIn(true), rate, scheduled: hoursIn(0, lunchEnd), closed: !am, fixedCost: fixedCost * (p.sales > 0 ? salesIn(true) / p.sales : 0), fixedHours: fixedHours * (p.guests > 0 ? guestsIn(true) / p.guests : 0) }, t),
+      dinner: dayBudget({ label: "Dinner", sales: salesIn(false), guests: guestsIn(false), rate, scheduled: hoursIn(lunchEnd, CLOSE), closed: !pm, fixedCost: fixedCost * (p.sales > 0 ? salesIn(false) / p.sales : 0), fixedHours: fixedHours * (p.guests > 0 ? guestsIn(false) / p.guests : 0) }, t),
     };
   });
-  return { days, week: weekBudget(days), rate, laborPct: t.laborPct, splh: t.splh, hoursPerGuest: t.hoursPerGuest, productivity: t.productivity, excludeMgmt };
+  return { days, week: weekBudget(days), rate, laborPct: t.laborPct, splh: t.splh, hoursPerGuest: t.hoursPerGuest, productivity: t.productivity, excludeMgmt: excludeMgmtIn && !salaried, salaried };
 }
 
 export type Rollup = { label: string; days: number; guests: number; sales: number; lines: LaborLines; gauchoHours: number };
@@ -998,6 +1105,18 @@ export function sanitizeSettings(raw: unknown): Settings {
     compKidsByDay: DAYS.map((_, i) => clampInt(num(r.compKidsByDay?.[i], 0), 0, 5000)),
     kidsCheck: num(r.kidsCheck, d.kidsCheck, 0, 500),
     avgCheckOverride: typeof r.avgCheckOverride === "number" && Number.isFinite(r.avgCheckOverride) ? Math.max(0, Math.min(1000, r.avgCheckOverride)) : null,
+    lunchGuestsByDay: DAYS.map((_, i) => {
+      const v = Array.isArray(r.lunchGuestsByDay) ? r.lunchGuestsByDay[i] : null;
+      return typeof v === "number" && Number.isFinite(v) ? clampInt(v, 0, 5000) : null;
+    }),
+    lunchRodizioByDay: DAYS.map((_, i) => {
+      const v = Array.isArray(r.lunchRodizioByDay) ? r.lunchRodizioByDay[i] : null;
+      return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(500, v)) : null;
+    }),
+    managerWeeklySalary: typeof r.managerWeeklySalary === "number" && Number.isFinite(r.managerWeeklySalary) ? Math.max(0, Math.min(100000, r.managerWeeklySalary)) : null,
+    hpgScope: r.hpgScope === "all" ? "all" : "hourly",
+    requiredCoverage: r.requiredCoverage === true,
+    floorSetup: r.floorSetup !== false,
     managerStart: DAYS.map((_, i) => {
       const v = Array.isArray(r.managerStart) ? r.managerStart[i] : null;
       return typeof v === "number" && Number.isFinite(v) ? Math.max(GRID_MIN, Math.min(CLOSE - SERVICE_STEP, snapService(v))) : null;

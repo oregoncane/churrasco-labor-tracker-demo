@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as C from "./churrasco";
 import { spanCost, shiftCost, hourCost } from "./shift-summary";
-import { conceptSettings } from "./concept";
+import { conceptSettings, withConceptScenario } from "./concept";
 
 const fri = 4;
 describe("half-hour hours of service (churrasco)", () => {
@@ -13,7 +13,7 @@ describe("half-hour hours of service (churrasco)", () => {
     expect(C.hourName(1.25)).toBe("11:15am");
   });
   it("prorates the hourly arrival curve for partial hours", () => {
-    const s = conceptSettings();
+    const s = withConceptScenario(conceptSettings(), "kids"); // no lunch/dinner split: the whole day follows one curve
     expect(C.openFraction(s, fri, 1)).toBe(0.5); // 11-12: open from 11:30
     expect(C.openFraction(s, fri, 2)).toBe(1);
     expect(C.openFraction(s, fri, 11)).toBe(0.5); // 9-10pm: closes 9:30

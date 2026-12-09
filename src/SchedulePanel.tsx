@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from "react";
 import * as C from "./lib/churrasco";
 import { analyzeSchedule, type DayAnalysis, type PositionDay } from "./lib/schedule-compare";
 import { parseScheduleCsv, SCHEDULE_TEMPLATE_CSV, scheduleToCsv, type ImportedShift } from "./lib/schedule-import";
+import { ProgramSavings } from "./ProgramSavings";
 import { btn, btnPrimary, btnSm, card, field, hoursLabel, money, pct } from "./ui";
 
 export type ImportedSchedule = { shifts: ImportedShift[]; label: string };
@@ -98,7 +99,7 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
       {a && schedule && w ? (
         <div className="mt-5" id="schedule-analysis">
           <div className="rounded-xl bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800/60">
-            <strong>{schedule.label}</strong> &middot; week of {dayDate(a.weekStart)} &middot; {schedule.shifts.length} shifts, {a.people.length} people &middot; Overtime rule: {a.rule} &middot; Targets: {pct(a.targets.laborPct)} {a.targets.excludeMgmt ? "hourly-only (excl. manager & training)" : "all-in (incl. manager & training)"} labor{a.targets.productivity !== "splh" ? `, ${a.targets.hoursPerGuest} labor hrs per guest` : ""}{a.targets.productivity !== "hpg" ? `, $${S.splhTarget} SPLH` : ""} (edit in Suggested labor hours below)
+            <strong>{schedule.label}</strong> &middot; week of {dayDate(a.weekStart)} &middot; {schedule.shifts.length} shifts, {a.people.length} people &middot; Overtime rule: {a.rule} &middot; Targets: {pct(a.targets.laborPct)} {a.targets.excludeMgmt ? "hourly-only (excl. manager & training)" : "all-in (incl. manager & training)"} labor{a.targets.salaried ? `, managers salaried at ${money0(S.managerWeeklySalary ?? 0)}/week (fixed)` : ""}{a.targets.productivity !== "splh" ? `, ${a.targets.hoursPerGuest} labor hrs per guest${a.targets.salaried ? (S.hpgScope === "hourly" ? " (hourly staff only)" : " (everyone)") : ""}` : ""}{a.targets.productivity !== "hpg" ? `, $${S.splhTarget} SPLH` : ""} (edit in Suggested labor hours below)
           </div>
 
           <h3 className="mt-4 text-sm font-semibold">Findings</h3>
@@ -224,6 +225,7 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
           <div className="mt-3">
             <button className={btnSm} onClick={() => onSettings(C.sanitizeSettings({ ...S, budgetExcludeMgmt: !S.budgetExcludeMgmt }))}>{S.budgetExcludeMgmt ? "Count manager & training too (all-in)" : "Leave manager & training out (day view)"}</button>
           </div>
+          <div className="mt-6"><ProgramSavings settings={S} shifts={schedule.shifts} /></div>
         </div>
       ) : (
         <p className="mt-4 text-sm text-zinc-500">No schedule imported yet. Load the sample concept to see a worked example, or upload your own.</p>
