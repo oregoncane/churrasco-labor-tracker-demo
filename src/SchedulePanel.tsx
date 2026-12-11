@@ -7,6 +7,8 @@ import * as C from "./lib/churrasco";
 import { analyzeSchedule, type DayAnalysis, type PositionDay } from "./lib/schedule-compare";
 import { parseScheduleCsv, SCHEDULE_TEMPLATE_CSV, scheduleToCsv, type ImportedShift } from "./lib/schedule-import";
 import { ProgramSavings } from "./ProgramSavings";
+import { WeekendFlowPanel } from "./WeekendFlow";
+import { ConceptLayersPanel } from "./ConceptLayers";
 import { CONCEPT_SCHEDULE_LABELS, conceptScheduleCsv, conceptScheduleVariantOf, withConceptScheduleVariant, type ConceptScheduleVariant } from "./lib/concept";
 import { btn, btnPrimary, btnSm, card, field, hoursLabel, money, pct } from "./ui";
 
@@ -34,7 +36,9 @@ const tone = {
 };
 const Badge = ({ kind, children }: { kind: keyof typeof tone; children: React.ReactNode }) => <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${tone[kind]}`}>{children}</span>;
 const SCHEDULE_VARIANTS: [ConceptScheduleVariant, string][] = [
+  ["both", "Both: no training, 3-hr weekend host, weekend kitchen 2 cook shifts"],
   ["edited", "No training, 3-hour weekend host 5-8pm"],
+  ["kitchen", "Weekend kitchen 2 cook shifts only"],
   ["original", "Previous: with training, 2-hour Fri/Sat host"],
 ];
 const varBadge = (d: DayAnalysis["budget"]) =>
@@ -81,7 +85,7 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
         Import a week of real shifts (employee, position, date, start, end, optional wage) and test it against your hours of service, guest forecast and cover mix above. Nothing leaves this browser. Positions are matched by name; Line Cook lands in the kitchen cook slot, trainees are flagged as training, managers as management.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button className={btnPrimary} onClick={() => onLoadConcept("edited")}>Load sample concept</button>
+        <button className={btnPrimary} onClick={() => onLoadConcept("both")}>Load sample concept</button>
         <button className={btn} onClick={() => file.current?.click()}>Upload CSV</button>
         <input ref={file} type="file" accept=".csv,text/csv,text/plain" aria-label="Upload schedule CSV" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; if (f) load(await f.text(), f.name); e.target.value = ""; }} />
         <button className={btn} onClick={() => download("schedule-template.csv", SCHEDULE_TEMPLATE_CSV)}>Download CSV template</button>
@@ -240,6 +244,8 @@ export function SchedulePanel({ settings: S, schedule, onSchedule, onLoadConcept
             <button className={btnSm} onClick={() => onSettings(C.sanitizeSettings({ ...S, budgetExcludeMgmt: !S.budgetExcludeMgmt }))}>{S.budgetExcludeMgmt ? "Count manager & training too (all-in)" : "Leave manager & training out (day view)"}</button>
           </div>
           <div className="mt-6"><ProgramSavings settings={S} shifts={schedule.shifts} /></div>
+          {conceptVariant ? <div className="mt-6"><ConceptLayersPanel /></div> : null}
+          <div className="mt-6"><WeekendFlowPanel settings={S} shifts={schedule.shifts} /></div>
         </div>
       ) : (
         <p className="mt-4 text-sm text-zinc-500">No schedule imported yet. Load the sample concept to see a worked example, or upload your own.</p>

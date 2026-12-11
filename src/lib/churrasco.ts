@@ -182,6 +182,12 @@ export type RequiredShift = {
   end: number;
   /** Added by the "server at every service open" rule (follows the hours of service). */
   openingServer?: boolean;
+  /**
+   * Fixed kitchen shifts for the day (e.g. the weekend "two cook shifts"): this required cook is scheduled as given, and
+   * the salad-table cooks the rules would add for the day's lunch and dinner are not added. Other required shifts of the
+   * same position (the 9-3 prep cook) are still scheduled.
+   */
+  fixedKitchen?: boolean;
   label?: string;
 };
 
@@ -712,7 +718,8 @@ export function buildDaySchedule(s: Settings, day: number, date?: string): Shift
   for (const p of SPLIT_POSITIONS) {
     for (const span of [...part(p, amSpan), ...part(p, pmSpan)]) add(p, span);
   }
-  const saladCovered = (span: Span) => reqSpans("salad").some((r) => r.start <= span.start && r.end >= span.end);
+  const fixedKitchen = (s.requiredShifts ?? []).some((r) => r.fixedKitchen && r.position === "salad" && r.days[day]);
+  const saladCovered = (span: Span) => fixedKitchen || reqSpans("salad").some((r) => r.start <= span.start && r.end >= span.end);
   if (amSpan && !saladCovered(amSpan)) for (let i = 0; i < s.saladAm; i++) add("salad", { ...amSpan });
   if (pmSpan && !saladCovered(pmSpan)) for (let i = 0; i < s.saladPm; i++) add("salad", { ...pmSpan });
   if (amSpan) add("manager", { ...amSpan }, { mgmt: true, name: "Manager (AM)" });
@@ -1176,6 +1183,7 @@ function sanitizeRequired(raw: unknown): RequiredShift[] {
       start: Math.max(GRID_MIN, start),
       end: Math.min(CLOSE + 8, end),
       ...(r.openingServer === true ? { openingServer: true } : {}),
+      ...(r.fixedKitchen === true ? { fixedKitchen: true } : {}),
       ...(typeof r.label === "string" && r.label ? { label: r.label.slice(0, 60) } : {}),
     });
   });

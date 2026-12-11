@@ -4,7 +4,8 @@ import { CONCEPT_SCHEDULE_CSV, CONCEPT_SCHEDULE_CSV_ORIGINAL, conceptSettings, w
 import { PROGRAM_RUNGS, compareProgram } from "./program-schedule";
 import { parseScheduleCsv, scheduleToCsv } from "./schedule-import";
 
-const S = conceptSettings();
+// The "(a)" variant: no training, 3-hour weekend host, kitchen as imported.
+const S = withConceptScheduleVariant(conceptSettings(), "edited");
 const shifts = parseScheduleCsv(CONCEPT_SCHEDULE_CSV).shifts;
 const WEEK = "2026-12-07";
 

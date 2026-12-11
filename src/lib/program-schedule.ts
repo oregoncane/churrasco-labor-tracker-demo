@@ -92,6 +92,8 @@ const clock = (grid: number) => {
   return `${((h + 11) % 12) + 1}${mm ? ":" + String(mm).padStart(2, "0") : ""}${h >= 12 ? "pm" : "am"}`;
 };
 
+const hasRequiredHost = (s: C.Settings) => (s.requiredShifts ?? []).some((r) => r.position === "host" && !r.openingServer);
+
 export function compareProgram(S: C.Settings, imported: ImportedShift[], weekStartIn?: string): ProgramComparison {
   const weekStart = weekStartIn ?? weekStartOf(imported);
   const yoursA = analyzeSchedule(S, imported, weekStart);
@@ -127,7 +129,9 @@ export function compareProgram(S: C.Settings, imported: ImportedShift[], weekSta
       { label: "extra weekend server back", patch: { weekendExtraServers: S.weekendExtraServers } },
       { label: "minimum of 2 servers back", patch: { minServers: S.minServers } },
       { label: "minimum of 2 gauchos back", patch: { minGauchos: S.minGauchos } },
-      { label: "weekend host back", patch: { host: S.host } },
+      // With a required weekend dinner host (e.g. 5-8pm Fri-Sun) the rules' full weekend host is not added back: the
+      // required host is the host both schedules agreed on.
+      ...(hasRequiredHost(S) ? [] : [{ label: "weekend host back", patch: { host: S.host } }]),
       { label: "gauchos and servers work the setup hour again", patch: { floorSetup: S.floorSetup } },
     ];
     for (const ab of addBackList) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as C from "./churrasco";
 import { spanCost, shiftCost, hourCost } from "./shift-summary";
-import { conceptSettings, withConceptScenario } from "./concept";
+import { conceptSettings, withConceptScheduleVariant, withConceptScenario } from "./concept";
 
 const fri = 4;
 describe("half-hour hours of service (churrasco)", () => {
@@ -44,7 +44,7 @@ describe("half-hour hours of service (churrasco)", () => {
 });
 
 describe("required shifts and opening manager", () => {
-  const s = conceptSettings();
+  const s = withConceptScheduleVariant(conceptSettings(), "edited");
   it("concept: Mon-Thu cook 11-4 and gaucho 3-6; Fri-Sun cook and gaucho 9-3; manager 11am / 9am", () => {
     const mon = C.buildDaySchedule(s, 0).filter((x) => x.required);
     expect(mon.map((x) => [x.position, C.hourName(x.start), C.hourName(x.end)])).toEqual([["salad", "11am", "4pm"], ["gaucho", "3pm", "6pm"]]);

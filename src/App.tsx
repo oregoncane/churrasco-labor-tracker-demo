@@ -46,9 +46,9 @@ export default function App() {
       /* private mode */
     }
   }, [schedule]);
-  // The sample concept: by default the edited schedule (no training, 3-hour weekend host 5-8pm); "original" is the
-  // previous imported schedule with its training shifts and 2-hour Fri/Sat host.
-  const loadConcept = (variant: ConceptScheduleVariant = "edited") => {
+  // The sample concept: by default "both" edits (no training, 3-hour weekend host 5-8pm, weekend kitchen cut to two cook
+  // shifts a day); the other variants undo one or both edits, down to the original imported schedule.
+  const loadConcept = (variant: ConceptScheduleVariant = "both") => {
     setSettings(withConceptScheduleVariant(conceptSettings(), variant));
     setSchedule({ label: CONCEPT_SCHEDULE_LABELS[variant], shifts: parseScheduleCsv(conceptScheduleCsv(variant)).shifts });
   };
